@@ -6,3 +6,4 @@ dist/
 TestResults/
 *.ferry
 *.ferry.0*
+target/
