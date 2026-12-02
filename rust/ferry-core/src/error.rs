@@ -37,6 +37,10 @@ pub enum Error {
     #[error("The operation was cancelled.")]
     Cancelled,
 
+    /// The new PC's disk filled up; the restore stops instead of failing every remaining file.
+    #[error("The disk is full while writing {0}. Free up space on the new PC and run the migration again.")]
+    DiskFull(String),
+
     #[error("{}", io_message(.0))]
     Io(#[from] io::Error),
 

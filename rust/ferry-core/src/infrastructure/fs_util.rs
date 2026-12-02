@@ -22,6 +22,7 @@ pub const ATTR_NORMAL: u32 = 0x80;
 pub const ATTR_TEMPORARY: u32 = 0x100;
 pub const ATTR_REPARSE_POINT: u32 = 0x400;
 pub const ATTR_OFFLINE: u32 = 0x1000;
+pub const ATTR_NOT_CONTENT_INDEXED: u32 = 0x2000;
 pub const ATTR_RECALL_ON_OPEN: u32 = 0x40000;
 pub const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x400000;
 
@@ -77,7 +78,6 @@ pub fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
 
 /// Sets creation and last-write times on a file or directory.
 pub fn set_times(path: &Path, created: Option<Timestamp>, modified: Option<Timestamp>) -> io::Result<()> {
-    use std::os::windows::fs::FileTimesExt;
     let is_dir = fs::symlink_metadata(path).map(|m| m.is_dir()).unwrap_or(false);
     let mut options = OpenOptions::new();
     options.access_mode(0x100 /* FILE_WRITE_ATTRIBUTES */).share_mode(SHARE_ALL);
@@ -85,6 +85,12 @@ pub fn set_times(path: &Path, created: Option<Timestamp>, modified: Option<Times
         options.custom_flags(0x0200_0000 /* FILE_FLAG_BACKUP_SEMANTICS */);
     }
     let file = options.open(path)?;
+    set_times_on(&file, created, modified)
+}
+
+/// Sets creation and last-write times on an open file (saves reopening it, which antivirus would scan again).
+pub fn set_times_on(file: &File, created: Option<Timestamp>, modified: Option<Timestamp>) -> io::Result<()> {
+    use std::os::windows::fs::FileTimesExt;
     let mut times = fs::FileTimes::new();
     if let Some(m) = modified.filter(|t| t.0 > 0) {
         times = times.set_modified(m.to_system_time());
@@ -115,5 +121,18 @@ pub fn win_err(e: windows::core::Error) -> io::Error {
         io::Error::from_raw_os_error((code & 0xFFFF) as i32)
     } else {
         io::Error::other(e.message())
+    }
+}
+
+/// Number of hard links to a file, or 0 if it can't be read.
+pub fn link_count(path: &Path) -> u32 {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let Ok(file) = open_shared_read(path) else { return 0 };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    match unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) } {
+        Ok(()) => info.nNumberOfLinks,
+        Err(_) => 0,
     }
 }

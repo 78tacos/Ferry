@@ -3,7 +3,9 @@
 
 pub mod error;
 pub mod infrastructure;
+pub mod engine;
 pub mod json;
+pub mod migrators;
 pub mod model;
 pub mod packaging;
 pub mod rollback;
