@@ -6,6 +6,7 @@ pub mod infrastructure;
 pub mod json;
 pub mod model;
 pub mod packaging;
+pub mod rollback;
 pub mod time;
 
 pub use error::{CancelToken, Error, Result};

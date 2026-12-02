@@ -215,4 +215,4 @@ pub fn entry_split_first(name: &str) -> (&str, &str) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
