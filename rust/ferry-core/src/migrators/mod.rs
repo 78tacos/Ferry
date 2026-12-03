@@ -1,6 +1,7 @@
 //! Each kind of thing Ferry can move (files, Wi-Fi networks, printers…) is a migrator.
 
 pub mod appdata;
+pub mod apps;
 pub mod browsers;
 pub mod files;
 pub mod folders;
@@ -89,6 +90,7 @@ pub fn create_all() -> Vec<Box<dyn Migrator>> {
         Box::new(windows::PersonalizationMigrator),
         Box::new(windows::FontsMigrator),
         Box::new(windows::DefaultAppsMigrator),
+        Box::new(apps::ApplicationsMigrator),
         Box::new(appdata::AppSettingsMigrator),
         Box::new(browsers::BrowsersMigrator),
         Box::new(office::OfficeMigrator),
