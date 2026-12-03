@@ -34,7 +34,12 @@ const PROCESS_BY_ITEM_KIND: [(&str, &str); 12] = [
     ("stickynotes", "Microsoft.Notes"),
 ];
 
-pub fn for_capture(inventory: &Inventory, selection: &Selection, destination: Option<&str>, encrypted: bool) -> Vec<PreflightIssue> {
+pub fn for_capture(
+    inventory: &Inventory,
+    selection: &Selection,
+    destination: Option<&str>,
+    encrypted: bool,
+) -> Vec<PreflightIssue> {
     let mut issues = Vec::new();
     let selected: Vec<&InventoryItem> = inventory.items.iter().filter(|i| selection.contains(&i.id)).collect();
     if selected.is_empty() {
@@ -47,7 +52,11 @@ pub fn for_capture(inventory: &Inventory, selection: &Selection, destination: Op
         if free > 0 && free < bytes {
             issues.push(PreflightIssue::new(
                 false,
-                format!("The destination has {} free but up to {} may be needed.", format::bytes(free), format::bytes(bytes)),
+                format!(
+                    "The destination has {} free but up to {} may be needed.",
+                    format::bytes(free),
+                    format::bytes(bytes)
+                ),
             ));
         }
         if split::auto_part_size(Path::new(destination)).is_some() && bytes > split::FAT32_PART_SIZE {
@@ -63,7 +72,9 @@ pub fn for_capture(inventory: &Inventory, selection: &Selection, destination: Op
             "The migration file will contain Wi-Fi passwords and browser data. Protect it with a password.",
         ));
     }
-    add_running_apps(&mut issues, &selected, |name| format!("Close {name} first so its data is copied in a consistent state."));
+    add_running_apps(&mut issues, &selected, |name| {
+        format!("Close {name} first so its data is copied in a consistent state.")
+    });
     issues
 }
 
@@ -121,8 +132,8 @@ pub fn for_restore(
 
     // Disk space, per drive the data lands on.
     let mut needs: Vec<(String, i64)> = Vec::new();
-    let system_drive = paths::path_root(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
-        .unwrap_or_else(|| r"C:\".into());
+    let system_drive =
+        paths::path_root(&crate::infrastructure::known_folders::windows_dir()).unwrap_or_else(|| r"C:\".into());
     for item in &selected {
         let size = effective_size(item, selection);
         if size == 0 {

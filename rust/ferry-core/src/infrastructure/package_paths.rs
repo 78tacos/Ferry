@@ -77,5 +77,6 @@ mod tests {
         assert!(stays_under(r"C:\Dest", r"C:\Dest\file"));
         assert!(stays_under(r"C:\Dest\", r"c:\dest"));
         assert!(!stays_under(r"C:\Dest", r"C:\Destination\file"));
+        assert!(stays_under(r"C:\", r"C:\anything"));
     }
 }

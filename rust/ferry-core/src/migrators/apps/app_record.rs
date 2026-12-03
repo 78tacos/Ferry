@@ -12,9 +12,9 @@ use windows::Win32::UI::Shell::{
     FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_Windows,
 };
 
-use super::{known_winget_ids, path_combine, special_folder};
-use crate::infrastructure::known_folders::{self, expand_environment};
-use crate::infrastructure::paths::starts_with_ci;
+use super::known_winget_ids;
+use crate::infrastructure::known_folders::{self, expand_environment, machine_folder};
+use crate::infrastructure::paths::{self, starts_with_ci};
 use crate::infrastructure::registry::{REG_DWORD, REG_EXPAND_SZ, REG_SZ, RegKey, decode_string};
 use crate::infrastructure::winget::WingetPackage;
 use crate::json::{self, CiMap, ci_eq};
@@ -354,13 +354,13 @@ fn infer_location(value: Option<&str>) -> Option<String> {
         return None;
     }
     // Uninstallers living in shared places say nothing about where the app is.
-    let windows = special_folder(&FOLDERID_Windows);
-    let common = special_folder(&FOLDERID_ProgramData);
+    let windows = machine_folder(&FOLDERID_Windows);
+    let common = machine_folder(&FOLDERID_ProgramData);
     if known_folders::is_under(&dir, &windows)
-        || known_folders::is_under(&dir, &path_combine(&common, "Package Cache"))
+        || known_folders::is_under(&dir, &paths::join(&common, "Package Cache"))
         || dir.encode_utf16().count() <= 3
-        || ci_eq(&dir, &special_folder(&FOLDERID_ProgramFiles))
-        || ci_eq(&dir, &special_folder(&FOLDERID_ProgramFilesX86))
+        || ci_eq(&dir, &machine_folder(&FOLDERID_ProgramFiles))
+        || ci_eq(&dir, &machine_folder(&FOLDERID_ProgramFilesX86))
     {
         return None;
     }

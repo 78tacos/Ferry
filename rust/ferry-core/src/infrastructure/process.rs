@@ -41,8 +41,7 @@ pub enum OutputEncoding {
 
 /// Full path of a tool in System32, so we never pick up a same-named program from the current directory.
 pub fn system32(exe: &str) -> PathBuf {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    PathBuf::from(root).join("System32").join(exe)
+    PathBuf::from(super::known_folders::system_dir()).join(exe)
 }
 
 /// True when `value` can sit inside a tool's own double quotes (`name="…"`, `/n"…"`) without breaking out of them
@@ -103,7 +102,12 @@ pub fn format_arguments<S: AsRef<str>>(arguments: &[S]) -> String {
 }
 
 /// Runs a program with each argument quoted for it.
-pub fn run(file: impl Into<PathBuf>, args: &[&str], cancel: &CancelToken, timeout: Option<Duration>) -> Result<ProcessResult> {
+pub fn run(
+    file: impl Into<PathBuf>,
+    args: &[&str],
+    cancel: &CancelToken,
+    timeout: Option<Duration>,
+) -> Result<ProcessResult> {
     run_with(file, args, cancel, timeout, OutputEncoding::Oem)
 }
 
@@ -117,7 +121,8 @@ pub fn run_with(
     let file = file.into();
     let mut command = Command::new(&file);
     command.args(args);
-    let shown = args.iter().map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.to_string() }).collect::<Vec<_>>();
+    let shown =
+        args.iter().map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.to_string() }).collect::<Vec<_>>();
     execute(command, &file, &shown.join(" "), cancel, timeout, encoding)
 }
 
@@ -232,7 +237,11 @@ pub fn decode(bytes: &[u8], encoding: OutputEncoding) -> String {
 }
 
 pub fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() <= max { text.to_string() } else { format!("{}…", text.chars().take(max).collect::<String>()) }
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        format!("{}…", text.chars().take(max).collect::<String>())
+    }
 }
 
 /// Runs short Windows PowerShell 5.1 scripts for things with no good API (printers, shadow copies, restore
@@ -262,10 +271,13 @@ pub mod powershell {
     /// Runs a script whose pipeline output is converted to a JSON array. The script should emit objects
     /// (e.g. Select-Object with the needed properties); read them with [`get`] / [`get_str`].
     pub fn query(script: &str, cancel: &CancelToken, timeout: Option<Duration>) -> Result<Vec<serde_json::Value>> {
-        let result = run(&format!("$r=@({script});ConvertTo-Json -InputObject $r -Depth 4 -Compress"), cancel, timeout)?;
+        let result =
+            run(&format!("$r=@({script});ConvertTo-Json -InputObject $r -Depth 4 -Compress"), cancel, timeout)?;
         if !result.succeeded() {
             let first = result.stderr.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string);
-            return Err(Error::msg(first.unwrap_or_else(|| format!("PowerShell exited with code {}.", result.exit_code))));
+            return Err(Error::msg(
+                first.unwrap_or_else(|| format!("PowerShell exited with code {}.", result.exit_code)),
+            ));
         }
         let json = result.stdout.trim();
         if json.is_empty() {
@@ -305,7 +317,7 @@ pub mod powershell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Ported from Ferry 1.0's CommandArgumentTests.
@@ -331,7 +343,7 @@ mod tests {
     }
 
     /// Splits a command line the way the Microsoft C runtime does, to check formatted arguments round-trip.
-    fn parse_windows_arguments(line: &str) -> Vec<String> {
+    pub(crate) fn parse_windows_arguments(line: &str) -> Vec<String> {
         let chars: Vec<char> = line.chars().collect();
         let mut args = Vec::new();
         let mut i = 0;
@@ -387,12 +399,24 @@ mod tests {
             vec!["delete", "-dash"],
             vec!["", "a b", r"ends\", r"ends with space\ ", r#"quote\"inside"#, r"C:\dir\\"],
             vec!["tab\there", "new\nline"],
+            vec!["x", r"C:\Program Files\App\", "tail"],
+            vec![r#"a\\"b"#, "", "\t", r"\\server\share\"],
+            // A service name trying to smuggle its own sc arguments stays one argument.
+            vec!["ok\" binPath= C:\\Windows\\System32\\cmd.exe", "Display\" start= auto"],
         ];
         for args in cases {
             let line = format_arguments(&args);
             assert_eq!(parse_windows_arguments(&line), args, "{line}");
         }
-        assert_eq!(format_arguments(&["create", "x", "binPath=", "C:\\a b\\s.exe"]), "create x binPath= \"C:\\a b\\s.exe\"");
+        assert_eq!(
+            format_arguments(&["create", "x", "binPath=", "C:\\a b\\s.exe"]),
+            "create x binPath= \"C:\\a b\\s.exe\""
+        );
         assert_eq!(format_arguments(&["delete", "Ferry Svc"]), "delete \"Ferry Svc\"");
+        assert_eq!(format_arguments(&["delete", "Spooler"]), "delete Spooler");
+        assert_eq!(format_arguments(&["delete", "foo\"bar"]), r#"delete "foo\"bar""#);
+        assert_eq!(format_arguments(&["delete", ""]), r#"delete """#);
+        assert_eq!(format_arguments(&[r"C:\Program Files\"]), r#""C:\Program Files\\""#);
+        assert_eq!(format_arguments(&[r#"a\"b c"#]), r#""a\\\"b c""#);
     }
 }

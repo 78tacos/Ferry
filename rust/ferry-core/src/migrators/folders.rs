@@ -6,8 +6,8 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use super::{Migrator, join_under};
 use super::files::measure_all;
+use super::{Migrator, join_under};
 use crate::engine::{CaptureContext, EntryStream, RestoreContext, RestoreFileOptions, ScanContext};
 use crate::error::{CancelToken, Result};
 use crate::infrastructure::fs_util::{ATTR_HIDDEN, ATTR_REPARSE_POINT, ATTR_SYSTEM, safe_directories};
@@ -118,13 +118,17 @@ pub fn default_target(source: &str, drives: &[DriveSummary], source_computer: &s
             return source.to_string();
         }
     }
-    let system_drive = paths::path_root(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
-        .unwrap_or_else(|| r"C:\".into());
+    let system_drive =
+        paths::path_root(&crate::infrastructure::known_folders::windows_dir()).unwrap_or_else(|| r"C:\".into());
     let (relative, root_name) = match &root {
         None => (source.trim_start_matches('\\').to_string(), String::new()),
         Some(root) => {
             let relative = source[root.len().min(source.len())..].trim_start_matches('\\').to_string();
-            let name = if is_unc { root.trim_matches('\\').replace('\\', "_") } else { root.trim_end_matches([':', '\\']).to_string() };
+            let name = if is_unc {
+                root.trim_matches('\\').replace('\\', "_")
+            } else {
+                root.trim_end_matches([':', '\\']).to_string()
+            };
             (relative, name)
         }
     };
@@ -171,7 +175,10 @@ impl Migrator for FoldersMigrator {
                 for dir in safe_directories(&drive.name) {
                     let dir = dir.to_string_lossy().into_owned();
                     let name = paths::file_name(&dir);
-                    if name.starts_with('$') || name.starts_with('.') || SYSTEM_ROOT_FOLDERS.iter().any(|s| s.eq_ignore_ascii_case(name)) {
+                    if name.starts_with('$')
+                        || name.starts_with('.')
+                        || SYSTEM_ROOT_FOLDERS.iter().any(|s| s.eq_ignore_ascii_case(name))
+                    {
                         continue;
                     }
                     if candidates.iter().any(|(c, _)| c.eq_ignore_ascii_case(&dir)) {
@@ -216,7 +223,13 @@ impl Migrator for FoldersMigrator {
         Ok(())
     }
 
-    fn restore_entry(&self, ctx: &RestoreContext, item: &InventoryItem, entry: &mut EntryStream, cancel: &CancelToken) -> Result<()> {
+    fn restore_entry(
+        &self,
+        ctx: &RestoreContext,
+        item: &InventoryItem,
+        entry: &mut EntryStream,
+        cancel: &CancelToken,
+    ) -> Result<()> {
         let prefix = self.entry(&[key_of(item)]);
         let Some(relative) = entry_after(entry.name(), &prefix).map(str::to_string) else { return Ok(()) };
         let Some(logical_path) = join_under(ctx, item, entry, &target_root(ctx, item), &relative)? else {
@@ -226,7 +239,8 @@ impl Migrator for FoldersMigrator {
         if entry.header().kind == EntryKind::Directory {
             ctx.restore_directory(&entry.header().clone(), &logical_path)
         } else {
-            let options = RestoreFileOptions { remap: Some(ctx.remapper_for(item)), background: true, ..Default::default() };
+            let options =
+                RestoreFileOptions { remap: Some(ctx.remapper_for(item)), background: true, ..Default::default() };
             ctx.restore_file(entry, item, &logical_path, &options, cancel).map(|_| ())
         }
     }
@@ -243,10 +257,16 @@ mod tests {
     #[test]
     fn folders_go_to_the_same_path_or_a_safe_stand_in() {
         let drives = [drive(r"C:\"), drive(r"D:\")];
-        let system = paths::path_root(&std::env::var("SystemRoot").unwrap()).unwrap();
+        let system = paths::path_root(&crate::infrastructure::known_folders::windows_dir()).unwrap();
         assert_eq!(default_target(r"D:\Projects", &drives, "OLDPC"), r"D:\Projects");
-        assert_eq!(default_target(r"E:\Photos\2024", &drives, "OLDPC"), paths::join(&system, r"From OLDPC\E\Photos\2024"));
-        assert_eq!(default_target(r"\\nas\share\Team", &drives, "OLDPC"), paths::join(&system, r"From OLDPC\nas_share\Team"));
+        assert_eq!(
+            default_target(r"E:\Photos\2024", &drives, "OLDPC"),
+            paths::join(&system, r"From OLDPC\E\Photos\2024")
+        );
+        assert_eq!(
+            default_target(r"\\nas\share\Team", &drives, "OLDPC"),
+            paths::join(&system, r"From OLDPC\nas_share\Team")
+        );
     }
 
     #[test]

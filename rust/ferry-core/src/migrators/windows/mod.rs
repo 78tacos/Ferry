@@ -46,7 +46,4 @@ pub(crate) fn compact_json<T: serde::Serialize + ?Sized>(value: &T) -> String {
     String::from_utf8(crate::json::to_bytes(value)).expect("serde_json writes UTF-8")
 }
 
-/// The Windows folder (C:\Windows).
-pub(crate) fn windows_dir() -> String {
-    std::env::var("SystemRoot").or_else(|_| std::env::var("windir")).unwrap_or_else(|_| r"C:\Windows".into())
-}
+pub(crate) use crate::infrastructure::known_folders::windows_dir;

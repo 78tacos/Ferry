@@ -3,6 +3,10 @@
 use std::fs;
 use std::path::Path;
 
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::{FOLDERID_System, FOLDERID_Windows, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+use windows::core::GUID;
+
 use crate::infrastructure::paths::{self, replace_ci};
 use crate::infrastructure::registry::RegKey;
 
@@ -15,23 +19,33 @@ pub struct KnownFolder {
     pub is_user_content: bool,
 }
 
-const fn kf(key: &'static str, display: &'static str, value: &'static str, rel: &'static str, user: bool) -> KnownFolder {
+const fn kf(
+    key: &'static str,
+    display: &'static str,
+    value: &'static str,
+    rel: &'static str,
+    user: bool,
+) -> KnownFolder {
     KnownFolder { key, display_name: display, registry_value: value, default_relative_path: rel, is_user_content: user }
 }
 
 pub const DESKTOP: KnownFolder = kf("Desktop", "Desktop", "Desktop", "Desktop", true);
 pub const DOCUMENTS: KnownFolder = kf("Documents", "Documents", "Personal", "Documents", true);
-pub const DOWNLOADS: KnownFolder = kf("Downloads", "Downloads", "{374DE290-123F-4565-9164-39C4925E467B}", "Downloads", true);
+pub const DOWNLOADS: KnownFolder =
+    kf("Downloads", "Downloads", "{374DE290-123F-4565-9164-39C4925E467B}", "Downloads", true);
 pub const PICTURES: KnownFolder = kf("Pictures", "Pictures", "My Pictures", "Pictures", true);
 pub const MUSIC: KnownFolder = kf("Music", "Music", "My Music", "Music", true);
 pub const VIDEOS: KnownFolder = kf("Videos", "Videos", "My Video", "Videos", true);
 pub const FAVORITES: KnownFolder = kf("Favorites", "Favorites", "Favorites", "Favorites", true);
 pub const LINKS: KnownFolder = kf("Links", "Links", "{BFB9D5E0-C6A9-404C-B2B2-AE6DB6AF4968}", "Links", true);
-pub const CONTACTS: KnownFolder = kf("Contacts", "Contacts", "{56784854-C6CB-462B-8169-88E350ACB882}", "Contacts", true);
+pub const CONTACTS: KnownFolder =
+    kf("Contacts", "Contacts", "{56784854-C6CB-462B-8169-88E350ACB882}", "Contacts", true);
 pub const SAVED_GAMES: KnownFolder =
     kf("SavedGames", "Saved Games", "{4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4}", "Saved Games", true);
-pub const SEARCHES: KnownFolder = kf("Searches", "Searches", "{7D1D3A04-DEBB-4115-95CF-2F29DA2920DA}", "Searches", true);
-pub const ROAMING_APP_DATA: KnownFolder = kf("RoamingAppData", "AppData (Roaming)", "AppData", r"AppData\Roaming", false);
+pub const SEARCHES: KnownFolder =
+    kf("Searches", "Searches", "{7D1D3A04-DEBB-4115-95CF-2F29DA2920DA}", "Searches", true);
+pub const ROAMING_APP_DATA: KnownFolder =
+    kf("RoamingAppData", "AppData (Roaming)", "AppData", r"AppData\Roaming", false);
 pub const LOCAL_APP_DATA: KnownFolder = kf("LocalAppData", "AppData (Local)", "Local AppData", r"AppData\Local", false);
 pub const START_MENU: KnownFolder =
     kf("StartMenu", "Start Menu", "Start Menu", r"AppData\Roaming\Microsoft\Windows\Start Menu", false);
@@ -55,6 +69,38 @@ pub const ALL: [KnownFolder; 14] = [
     LOCAL_APP_DATA,
     START_MENU,
 ];
+
+/// A shell folder of this PC (Windows, Program Files, the all-users Start menu...), or "" when Windows doesn't
+/// have it, like .NET's Environment.GetFolderPath.
+pub fn machine_folder(id: &GUID) -> String {
+    // SAFETY: SHGetKnownFolderPath returns a NUL-terminated string allocated with CoTaskMemAlloc, freed here once
+    // copied.
+    unsafe {
+        match SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) {
+            Ok(path) => {
+                let text = path.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(path.0 as *const _));
+                text
+            }
+            Err(_) => String::new(),
+        }
+    }
+}
+
+/// The Windows folder (C:\Windows), from the shell rather than %SystemRoot%, which the caller's environment can
+/// change.
+pub fn windows_dir() -> String {
+    non_empty_or(machine_folder(&FOLDERID_Windows), r"C:\Windows")
+}
+
+/// The System32 folder, found the same way as [`windows_dir`].
+pub fn system_dir() -> String {
+    non_empty_or(machine_folder(&FOLDERID_System), r"C:\Windows\System32")
+}
+
+fn non_empty_or(path: String, fallback: &str) -> String {
+    if path.is_empty() { fallback.to_string() } else { path }
+}
 
 pub fn by_key(key: &str) -> Option<KnownFolder> {
     ALL.iter().copied().find(|f| f.key.eq_ignore_ascii_case(key))

@@ -13,17 +13,18 @@ use std::time::Duration;
 
 use windows::Win32::UI::Shell::{FOLDERID_CommonPrograms, FOLDERID_PublicDesktop};
 
+use super::super::join_under;
 use super::app_record::{self, AppRecord};
 use super::app_registry_finder::{self, ServiceRecord};
-use super::{format_arguments, path_combine, special_folder, try_combine_under};
 use crate::engine::{CaptureContext, EntryStream, Reporter, RestoreContext, RestoreFileOptions, ScanContext};
 use crate::error::{CancelToken, Error, Result, io_message};
 use crate::infrastructure::exclusions::ExclusionRules;
 use crate::infrastructure::fs_util::{self, ATTR_DIRECTORY, ATTR_HIDDEN, ATTR_REPARSE_POINT, ATTR_SYSTEM};
-use crate::infrastructure::known_folders::{self, expand_environment};
+use crate::infrastructure::known_folders::{self, expand_environment, machine_folder};
+use crate::infrastructure::process::{self, format_arguments};
 use crate::infrastructure::registry::{CaptureFilter, RegKey, RegistryExport, UserHive};
 use crate::infrastructure::remap::PathRemapper;
-use crate::infrastructure::{format, log, paths, process, shell_link, winget};
+use crate::infrastructure::{format, log, paths, shell_link, winget};
 use crate::json::{CiMap, ci_eq};
 use crate::migrators::Migrator;
 use crate::model::item_modes::{COPY, SKIP, WINGET};
@@ -191,7 +192,7 @@ impl Migrator for ApplicationsMigrator {
             "shortcuts" => {
                 let (tag, relative) = entry_split_first(tail);
                 let root =
-                    special_folder(if tag == "desktop" { &FOLDERID_PublicDesktop } else { &FOLDERID_CommonPrograms });
+                    machine_folder(if tag == "desktop" { &FOLDERID_PublicDesktop } else { &FOLDERID_CommonPrograms });
                 let Some(logical) = join_under(ctx, item, entry, &root, relative)? else { return Ok(()) };
                 let options = RestoreFileOptions {
                     remap: Some(Arc::new(install_remap(&ctx.target.drives, &app))),
@@ -341,8 +342,8 @@ impl ApplicationsMigrator {
         }
 
         // Start menu and desktop shortcuts into the program folder.
-        let common_programs = special_folder(&FOLDERID_CommonPrograms);
-        let public_desktop = special_folder(&FOLDERID_PublicDesktop);
+        let common_programs = machine_folder(&FOLDERID_CommonPrograms);
+        let public_desktop = machine_folder(&FOLDERID_PublicDesktop);
         for (root, tag) in [(common_programs, "startmenu"), (public_desktop, "desktop")] {
             for link in find_shortcuts_into(&root, install) {
                 let relative = paths::relative_to(&link, &root).unwrap_or_else(|| paths::file_name(&link).to_string());
@@ -427,10 +428,9 @@ fn target_install_path(drives: &[DriveSummary], install_location: &str) -> Strin
             return install_location.to_string();
         }
     }
-    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let system_root = paths::path_root(&system).unwrap_or_else(|| r"C:\".into());
+    let system_root = paths::path_root(&known_folders::windows_dir()).unwrap_or_else(|| r"C:\".into());
     let rest = root.as_ref().map_or(install_location, |r| &install_location[r.len()..]);
-    path_combine(&system_root, rest)
+    paths::join(&system_root, rest)
 }
 
 fn install_remap(drives: &[DriveSummary], app: &AppRecord) -> PathRemapper {
@@ -439,25 +439,6 @@ fn install_remap(drives: &[DriveSummary], app: &AppRecord) -> PathRemapper {
         remap.add(location, &target_install_path(drives, location));
     }
     remap.prepared()
-}
-
-// TODO(shared): Migrator::join_under.
-/// The destination for one package entry. None when `relative` would leave `root`: the entry is counted as a failed
-/// file and its content is discarded, and the rest of the restore continues.
-fn join_under(
-    ctx: &RestoreContext,
-    item: &InventoryItem,
-    entry: &mut EntryStream,
-    root: &str,
-    relative: &str,
-) -> Result<Option<String>> {
-    if let Some(path) = try_combine_under(root, relative) {
-        return Ok(Some(path));
-    }
-    let shown = if relative.is_empty() { entry.name().to_string() } else { relative.to_string() };
-    ctx.results.file_failed(item, &shown, "it points outside the destination folder, so it was not restored.");
-    entry.skip()?;
-    Ok(None)
 }
 
 /// Shortcuts under `root` whose target is in `install_dir`.
@@ -614,15 +595,10 @@ impl InstallWorker {
     fn start(ctx: &RestoreContext, cancel: &CancelToken) -> Self {
         let (queue, jobs) = mpsc::channel();
         let (events_tx, events) = mpsc::channel();
-        // SAFETY: the journal is borrowed by the restore context for the context's whole life (the engine creates and
-        // drops the context while the journal is alive), and this worker is kept in the context's state, whose drop
-        // joins the thread (see `Drop` below). So the thread never touches the journal after the context is gone.
-        let journal: &'static dyn ChangeJournal =
-            unsafe { std::mem::transmute::<&dyn ChangeJournal, &'static dyn ChangeJournal>(ctx.journal) };
         let installer = Installer {
             jobs,
             events: events_tx,
-            journal,
+            journal: ctx.journal.shared(),
             reporter: ctx.reporter.clone(),
             cancel: cancel.clone(),
             simulate: ctx.simulate_commands(),
@@ -657,7 +633,7 @@ impl InstallWorker {
 impl Drop for InstallWorker {
     fn drop(&mut self) {
         // Without finish() this is a restore that stopped early (cancelled): the thread stops at its next
-        // cancellation check. Wait for it, so it never outlives the journal it writes to.
+        // cancellation check. Wait for it, so no install is still running once the restore reports it stopped.
         self.queue.take();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -669,7 +645,7 @@ impl Drop for InstallWorker {
 struct Installer {
     jobs: Receiver<(InventoryItem, AppRecord)>,
     events: Sender<InstallEvent>,
-    journal: &'static dyn ChangeJournal,
+    journal: Arc<dyn ChangeJournal>,
     reporter: Arc<Reporter>,
     cancel: CancelToken,
     simulate: bool,
@@ -779,9 +755,9 @@ impl Installer {
 mod tests {
     use std::io::{Cursor, Read};
 
-    use super::super::tests::parse_windows_arguments;
     use super::*;
     use crate::engine::RestoreContext;
+    use crate::infrastructure::process::tests::parse_windows_arguments;
     use crate::infrastructure::registry::HiveCache;
     use crate::model::{Inventory, MachineInfo, MigrationReport, RestoreOptions, Selection};
     use crate::packaging::{PackageHeader, PackageReader, PackageWriter};
@@ -945,14 +921,14 @@ mod tests {
             DriveSummary { name: r"C:\".into(), ..Default::default() },
             DriveSummary { name: r"D:\".into(), ..Default::default() },
         ];
-        let system = paths::path_root(&std::env::var("SystemRoot").unwrap()).unwrap();
+        let system = paths::path_root(&known_folders::windows_dir()).unwrap();
         assert_eq!(target_install_path(&drives, r"D:\Apps\Tool"), r"D:\Apps\Tool");
         assert_eq!(target_install_path(&drives, r"d:\Apps\Tool"), r"d:\Apps\Tool");
-        assert_eq!(target_install_path(&drives, r"E:\Apps\Tool"), path_combine(&system, r"Apps\Tool"));
+        assert_eq!(target_install_path(&drives, r"E:\Apps\Tool"), paths::join(&system, r"Apps\Tool"));
         assert_eq!(
             install_remap(&drives, &AppRecord { install_location: Some(r"E:\Apps\Tool".into()), ..app("k", "T") })
                 .remap(r#""E:\Apps\Tool\tool.exe" --service"#),
-            format!(r#""{}\tool.exe" --service"#, path_combine(&system, r"Apps\Tool"))
+            format!(r#""{}\tool.exe" --service"#, paths::join(&system, r"Apps\Tool"))
         );
     }
 
