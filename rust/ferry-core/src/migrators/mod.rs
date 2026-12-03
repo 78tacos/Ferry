@@ -5,6 +5,7 @@ pub mod browsers;
 pub mod files;
 pub mod folders;
 pub mod office;
+pub mod windows;
 
 use crate::engine::{CaptureContext, EntryStream, RestoreContext, ScanContext};
 use crate::error::{CancelToken, Result};
@@ -63,9 +64,16 @@ pub trait Migrator: Send + Sync {
 /// Every migrator Ferry ships with. Order of restore is by [`Migrator::order`], not by this list.
 pub fn create_all() -> Vec<Box<dyn Migrator>> {
     vec![
+        Box::new(windows::WifiMigrator),
+        Box::new(windows::PrintersMigrator),
+        Box::new(windows::MappedDrivesMigrator),
+        Box::new(windows::PersonalizationMigrator),
+        Box::new(windows::FontsMigrator),
+        Box::new(windows::DefaultAppsMigrator),
+        Box::new(appdata::AppSettingsMigrator),
         Box::new(browsers::BrowsersMigrator),
         Box::new(office::OfficeMigrator),
-        Box::new(appdata::AppSettingsMigrator),
+        Box::new(windows::EnvironmentMigrator),
         Box::new(files::UserFilesMigrator),
         Box::new(folders::FoldersMigrator::default()),
     ]
