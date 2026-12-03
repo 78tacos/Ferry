@@ -8,6 +8,8 @@ mod restore;
 mod results;
 mod runner;
 mod scan;
+#[cfg(test)]
+mod tests;
 
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};

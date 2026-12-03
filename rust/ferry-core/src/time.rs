@@ -16,6 +16,7 @@ const UNIX_EPOCH_DAYS: i64 = 719_162;
 
 /// A calendar date and time of day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default)]
 pub struct Civil {
     pub year: i64,
     pub month: u32,

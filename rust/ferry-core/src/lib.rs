@@ -9,6 +9,8 @@ pub mod migrators;
 pub mod model;
 pub mod packaging;
 pub mod rollback;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod time;
 
 pub use error::{CancelToken, Error, Result};

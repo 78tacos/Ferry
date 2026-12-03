@@ -1,5 +1,8 @@
 //! Each kind of thing Ferry can move (files, Wi-Fi networks, printers…) is a migrator.
 
+pub mod files;
+pub mod folders;
+
 use crate::engine::{CaptureContext, EntryStream, RestoreContext, ScanContext};
 use crate::error::{CancelToken, Result};
 use crate::model::{InventoryItem, MigrationCategory};
@@ -50,5 +53,5 @@ pub trait Migrator: Send + Sync {
 
 /// Every migrator Ferry ships with. Order of restore is by [`Migrator::order`], not by this list.
 pub fn create_all() -> Vec<Box<dyn Migrator>> {
-    Vec::new()
+    vec![Box::new(files::UserFilesMigrator), Box::new(folders::FoldersMigrator::default())]
 }
