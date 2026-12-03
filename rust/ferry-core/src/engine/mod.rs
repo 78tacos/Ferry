@@ -11,7 +11,9 @@ mod scan;
 #[cfg(test)]
 mod tests;
 
-use std::io::{Read, Write};
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,23 +26,34 @@ pub use results::ResultSet;
 pub use runner::MigrationEngine;
 pub use scan::ScanContext;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::infrastructure::app_paths;
 use crate::model::MigrationProgress;
 use crate::packaging::{EntryHeader, PackageEntry, PackageReader};
 
 /// Receives progress snapshots; called from worker threads.
 pub type ProgressSink = Arc<dyn Fn(&MigrationProgress) + Send + Sync>;
 
+/// Content larger than this is spilled to a temp file when it has to be read early to learn its hash.
+pub(crate) const REPLAY_IN_MEMORY_LIMIT: i64 = 32 << 20;
+
+/// Content read early (to learn the package's recorded hash) and handed back once to whoever reads it next.
+enum Replay {
+    Bytes(Vec<u8>),
+    File(PathBuf),
+}
+
 /// One package entry being restored, with access to its content. Content left unread is skipped when the next
 /// entry is read.
 pub struct EntryStream<'a> {
     pub entry: PackageEntry,
     reader: &'a mut PackageReader,
+    replay: Option<Replay>,
 }
 
 impl<'a> EntryStream<'a> {
     pub fn new(entry: PackageEntry, reader: &'a mut PackageReader) -> Self {
-        Self { entry, reader }
+        Self { entry, reader, replay: None }
     }
 
     pub fn name(&self) -> &str {
@@ -56,23 +69,87 @@ impl<'a> EntryStream<'a> {
     }
 
     pub fn read_all_bytes(&mut self) -> Result<Vec<u8>> {
-        self.reader.read_all_bytes(self.entry.header.length)
+        match self.replay.take() {
+            Some(Replay::Bytes(bytes)) => Ok(bytes),
+            Some(Replay::File(path)) => {
+                let bytes = fs::read(&path);
+                let _ = fs::remove_file(&path);
+                Ok(bytes?)
+            }
+            None => self.reader.read_all_bytes(self.entry.header.length),
+        }
     }
 
+    /// The entry's content as JSON. Content that is not valid JSON fails only the item that owns it, as in Ferry
+    /// 1.0; a package that fails its integrity checks still stops the restore.
     pub fn read_json<T: serde::de::DeserializeOwned>(&mut self) -> Result<T> {
-        self.reader.read_json()
+        let bytes = self.read_all_bytes()?;
+        crate::json::from_bytes(&bytes).map_err(|e| Error::msg(format!("its settings could not be read ({e})")))
     }
 
-    pub fn content(&mut self) -> impl Read + '_ {
-        self.reader.content()
-    }
-
+    /// Copies the rest of the content to `out`. Package problems come back as their own errors; failures writing to
+    /// `out` come back as `Error::Io`.
     pub fn copy_to(&mut self, out: &mut dyn Write) -> Result<u64> {
-        self.reader.copy_content_to(out)
+        match self.replay.take() {
+            Some(Replay::Bytes(bytes)) => {
+                out.write_all(&bytes)?;
+                Ok(bytes.len() as u64)
+            }
+            Some(Replay::File(path)) => {
+                let copied = fs::File::open(&path).and_then(|mut file| std::io::copy(&mut file, out));
+                let _ = fs::remove_file(&path);
+                Ok(copied?)
+            }
+            None => self.reader.copy_content_to(out),
+        }
     }
 
     pub fn skip(&mut self) -> Result<()> {
+        self.release_unused_replay();
         self.reader.skip_content()
+    }
+
+    /// The SHA-256 the package stored after this entry. Reads (and verifies) the content when it has not been read
+    /// yet and keeps those bytes so the next read still returns them. None when the content was already partly
+    /// read, or the entry has none.
+    pub(crate) fn ensure_content_hash(&mut self) -> Result<Option<[u8; 32]>> {
+        if let Some(hash) = self.reader.content_hash() {
+            return Ok(Some(hash));
+        }
+        if !self.entry.header.has_content() || self.replay.is_some() || self.reader.content_started() {
+            return Ok(None);
+        }
+        if self.entry.header.length > REPLAY_IN_MEMORY_LIMIT {
+            let path = app_paths::temp().join(format!("replay-{}", uuid::Uuid::new_v4().simple()));
+            let spilled = (|| -> Result<()> {
+                let file = fs::File::create_new(&path)?;
+                let mut writer = std::io::BufWriter::with_capacity(1 << 20, file);
+                self.reader.copy_content_to(&mut writer)?;
+                writer.flush()?;
+                Ok(())
+            })();
+            if let Err(e) = spilled {
+                let _ = fs::remove_file(&path);
+                return Err(e);
+            }
+            self.replay = Some(Replay::File(path));
+        } else {
+            self.replay = Some(Replay::Bytes(self.reader.read_all_bytes(self.entry.header.length)?));
+        }
+        Ok(self.reader.content_hash())
+    }
+
+    /// Drops bytes kept by [`Self::ensure_content_hash`] when they will not be written.
+    pub(crate) fn release_unused_replay(&mut self) {
+        if let Some(Replay::File(path)) = self.replay.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+impl Drop for EntryStream<'_> {
+    fn drop(&mut self) {
+        self.release_unused_replay();
     }
 }
 

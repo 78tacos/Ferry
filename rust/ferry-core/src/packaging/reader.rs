@@ -83,6 +83,8 @@ struct Content {
     pos: usize,
     done: bool,
     started: bool,
+    /// The SHA-256 stored after the content, once the content was read to the end and matched it.
+    recorded: Option<[u8; 32]>,
 }
 
 pub type ProgressFn = Box<dyn FnMut(i64) + Send>;
@@ -284,6 +286,7 @@ impl<R: Read> PackageReader<R> {
             pos: 0,
             done: false,
             started: false,
+            recorded: None,
         });
         Ok(Some(PackageEntry { header }))
     }
@@ -309,6 +312,17 @@ impl<R: Read> PackageReader<R> {
             }
             self.next_chunk(true)?;
         }
+    }
+
+    /// The SHA-256 the writer stored after the current entry's content, once that content has been read to the end
+    /// (and matched it).
+    pub fn content_hash(&self) -> Option<[u8; 32]> {
+        self.content.as_ref().and_then(|c| c.recorded)
+    }
+
+    /// True once any of the current entry's content has been read or skipped.
+    pub fn content_started(&self) -> bool {
+        self.content.as_ref().is_some_and(|c| c.started || c.done)
     }
 
     /// The current entry's content as an `io::Read`. Errors come back out with `Error::from_io`.
@@ -389,6 +403,9 @@ impl<R: Read> PackageReader<R> {
                 return Err(Error::invalid(
                     "A file in the migration package failed its integrity check; the package is damaged.",
                 ));
+            }
+            if verify {
+                c.recorded = Some(expected);
             }
             return Ok(());
         }

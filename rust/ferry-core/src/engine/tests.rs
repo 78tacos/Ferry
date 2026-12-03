@@ -594,3 +594,124 @@ fn walkdir_files(root: &Path) -> Vec<std::path::PathBuf> {
         .map(|e| e.full_path)
         .collect()
 }
+
+#[test]
+fn same_size_and_timestamp_with_different_bytes_is_overwritten() {
+    // Length and a timestamp within two seconds used to count as the same file, so Overwrite kept the old bytes.
+    let f = Fixture::new(ConflictPolicy::Overwrite, false);
+    let existing = f.existing("collision.txt", "aaaa", time(2023));
+    assert!(modified_of(&existing).seconds_since(time(2023)).abs() <= 2.0);
+    let journal = NullJournal;
+    let ctx = f.context(&journal);
+
+    assert_eq!(restore(&ctx, "bbbb", time(2023), &existing, &Default::default()), FileOutcome::Replaced);
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "bbbb");
+    let result = report_item(&ctx);
+    assert_eq!(result.files_skipped, 0);
+    assert_eq!(result.files_done, 1);
+}
+
+#[test]
+fn keep_both_does_not_treat_a_lookalike_copy_as_done() {
+    // "(from OLDPC)" with the same size and time but other bytes is not this file: save another copy.
+    let f = Fixture::new(ConflictPolicy::KeepBoth, false);
+    let existing = f.existing("notes.txt", "mine", time(2026));
+    f.existing("notes (from OLDPC).txt", "xxxx", time(2023));
+    let journal = NullJournal;
+    let ctx = f.context(&journal);
+
+    assert_eq!(restore(&ctx, "ours", time(2023), &existing, &Default::default()), FileOutcome::KeptBoth);
+    assert_eq!(fs::read_to_string(paths::join(&f.folder, "notes (from OLDPC 2).txt")).unwrap(), "ours");
+}
+
+#[test]
+fn a_failed_create_does_not_let_undo_delete_a_file_planted_later() {
+    // The create is journaled before the write. A directory already at the path fails that write, and a file
+    // placed there afterwards is not one the migration kept.
+    let f = Fixture::new(ConflictPolicy::KeepBoth, false);
+    let journal = RollbackJournal::create("OLDPC", vec!["tester".into()]).unwrap();
+    let target = paths::join(&f.folder, "created-then-removed.txt");
+    fs::create_dir_all(&target).unwrap();
+    {
+        let ctx = f.context(&journal);
+        assert_eq!(restore(&ctx, "migrated", time(2023), &target, &Default::default()), FileOutcome::Failed);
+        assert_eq!(report_item(&ctx).files_failed, 1);
+    }
+    let _ = fs::remove_dir(&target);
+    let _ = fs::remove_file(&target);
+    fs::write(&target, "planted after the failed restore").unwrap();
+
+    journal.complete(UndoStatus::Completed);
+    let id = journal.id().to_string();
+    drop(journal);
+    let report = rollback::undo(&id, None, &CancelToken::new()).unwrap();
+    assert!(!report.has_failures());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "planted after the failed restore");
+}
+
+#[test]
+fn cross_volume_file_replace_copies_the_original_and_undo_restores_it() {
+    let f = Fixture::new(ConflictPolicy::Overwrite, false);
+    let existing = f.existing("xvol-settings.ini", "original", time(2026));
+    let journal = RollbackJournal::create("OLDPC", Vec::new()).unwrap();
+    journal.use_cross_volume_copy(Some(Box::new(|source: &Path, destination: &Path| {
+        assert_eq!(fs::read_to_string(source).unwrap(), "original");
+        assert!(!destination.exists());
+        Ok(())
+    })));
+    {
+        let ctx = f.context(&journal);
+        assert_eq!(restore(&ctx, "migrated", time(2023), &existing, &Default::default()), FileOutcome::Replaced);
+    }
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "migrated");
+    let backups: Vec<_> =
+        fs::read_dir(journal.directory().join("backup")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read_to_string(&backups[0]).unwrap(), "original");
+
+    let id = journal.id().to_string();
+    drop(journal);
+    let report = rollback::undo(&id, None, &CancelToken::new()).unwrap();
+    assert!(!report.has_failures());
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "original");
+    assert!(!backups[0].exists());
+}
+
+#[test]
+fn large_entries_are_hash_checked_through_a_temp_copy_that_is_cleaned_up() {
+    let f = Fixture::new(ConflictPolicy::Overwrite, false);
+    let size = REPLAY_IN_MEMORY_LIMIT as usize + 1;
+    let mut incoming = vec![0u8; size];
+    incoming[size - 1] = 1;
+    let target = paths::join(&f.folder, "big.bin");
+    let replays = || {
+        fs::read_dir(crate::infrastructure::app_paths::temp())
+            .map(|d| {
+                d.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("replay-")).count()
+            })
+            .unwrap_or(0)
+    };
+    let journal = NullJournal;
+    let ctx = f.context(&journal);
+    let restore_bytes = |bytes: &[u8]| {
+        let meta = FileMeta { attributes: 0x80, created: time(2023), modified: time(2023), length: bytes.len() as i64 };
+        let mut writer = PackageWriter::create(Vec::new(), PackageHeader::default(), None).unwrap();
+        writer.write_file("test/big.bin", "test:1", &mut &bytes[..], meta, None).unwrap();
+        writer.complete(false).unwrap();
+        let package = writer.into_inner().unwrap();
+        let mut reader =
+            PackageReader::open(Box::new(Cursor::new(package)) as Box<dyn std::io::Read + Send>, |_| None).unwrap();
+        let entry = reader.next_entry().unwrap().unwrap();
+        let mut stream = EntryStream::new(entry, &mut reader);
+        ctx.restore_file(&mut stream, &item(), &target, &Default::default(), &CancelToken::new()).unwrap()
+    };
+
+    // Same size and time, last byte differs: the spilled copy is what gets written.
+    fs::write(&target, vec![0u8; size]).unwrap();
+    crate::infrastructure::fs_util::set_times(Path::new(&target), None, Some(time(2023))).unwrap();
+    assert_eq!(restore_bytes(&incoming), FileOutcome::Replaced);
+    assert!(fs::read(&target).unwrap() == incoming);
+    // Now identical: skipped, and the copy kept for the compare is dropped.
+    assert_eq!(restore_bytes(&incoming), FileOutcome::SkippedIdentical);
+    assert_eq!(replays(), 0);
+}

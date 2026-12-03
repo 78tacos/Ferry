@@ -6,3 +6,6 @@ mod undo;
 
 pub use journal::{ChangeJournal, JournalRecord, NullJournal, RollbackJournal, UndoInfo, UndoStatus, move_directory};
 pub use undo::{discard, find, list, undo};
+
+#[cfg(test)]
+mod tests;

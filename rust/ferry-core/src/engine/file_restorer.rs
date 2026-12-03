@@ -12,11 +12,13 @@ use std::path::Path;
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 
+use sha2::{Digest, Sha256};
+
 use super::{EntryStream, RestoreContext};
 use crate::error::{CancelToken, Error, Result, io_message};
 use crate::infrastructure::fs_util::{
-    ATTR_ARCHIVE, ATTR_HIDDEN, ATTR_NOT_CONTENT_INDEXED, ATTR_READONLY, ATTR_SYSTEM, set_attributes, set_times,
-    set_times_on,
+    ATTR_ARCHIVE, ATTR_HIDDEN, ATTR_NOT_CONTENT_INDEXED, ATTR_READONLY, ATTR_SYSTEM, open_shared_read, set_attributes,
+    set_times, set_times_on,
 };
 use crate::infrastructure::remap::PathRemapper;
 use crate::infrastructure::{log, paths, shell_link};
@@ -94,8 +96,10 @@ enum Source<'e, 'r> {
 impl FileRestorer {
     /// Starts the background writers. They borrow the context, so they live in a scope that ends with the restore;
     /// [`FileRestorer::stop_workers`] must be called before the scope ends.
-    pub(crate) fn start_workers<'scope, 'env, 'a>(ctx: &'env RestoreContext<'a>, scope: &'scope std::thread::Scope<'scope, 'env>)
-    where
+    pub(crate) fn start_workers<'scope, 'env, 'a>(
+        ctx: &'env RestoreContext<'a>,
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+    ) where
         'a: 'env,
     {
         let (tx, rx) = mpsc::sync_channel::<Job>(0);
@@ -216,9 +220,19 @@ impl FileRestorer {
         let mut target = ctx.redirect(logical_path);
         let mut temp: Option<String> = None;
         let result = self.write_inner(ctx, header, &mut source, item, &mut target, &mut temp, options, cancel);
-        // Cancelled, damaged package, or a failed write: never leave a half-written file behind.
+        // Cancelled, damaged package, or a failed write: never leave a half-written file behind. A new file is
+        // written straight to its name and journaled first (so undo removes a partial file if Ferry dies
+        // mid-write); once that partial is gone, a compensating record stops undo from later removing some other
+        // file at the same path.
         if let Some(temp) = temp {
-            let _ = fs::remove_file(temp);
+            let _ = fs::remove_file(&temp);
+            if temp == target && !Path::new(&target).is_file() {
+                ctx.journal.file_create_abandoned(Path::new(&target));
+            }
+        }
+        // A hash compare may have kept a copy of the entry. Drop it when the write never took it.
+        if let Source::Entry(entry) = &mut source {
+            entry.release_unused_replay();
         }
         match result {
             Ok(outcome) => Ok(outcome),
@@ -252,7 +266,8 @@ impl FileRestorer {
         cancel: &CancelToken,
     ) -> Result<FileOutcome> {
         let results = &ctx.results;
-        let outcome = decide(header, target, options.policy.unwrap_or(ctx.options.conflicts), &ctx.source_computer());
+        let policy = options.policy.unwrap_or(ctx.options.conflicts);
+        let outcome = decide(header, target, policy, ctx.source_computer(), &mut PackageHash::new(source))?;
         if matches!(outcome, FileOutcome::SkippedIdentical | FileOutcome::SkippedExisting) {
             if let Source::Entry(entry) = source {
                 entry.skip()?;
@@ -280,14 +295,14 @@ impl FileRestorer {
         }
         let write_path = if replacing { format!("{target}.ferrytmp") } else { target.clone() };
         *temp = Some(write_path.clone());
-        let is_shortcut =
-            options.remap.as_ref().is_some_and(|r| !r.is_empty()) && paths::ends_with_ci(target, ".lnk");
+        let is_shortcut = options.remap.as_ref().is_some_and(|r| !r.is_empty()) && paths::ends_with_ci(target, ".lnk");
         let written: i64;
         {
             let mut output = OpenOptions::new().write(true).create(true).truncate(true).open(&write_path)?;
-            let remap_text = options.remap.as_ref().filter(|r| {
-                options.remap_text && !r.is_empty() && is_text_setting(target) && header.length < 16 << 20
-            });
+            let remap_text = options
+                .remap
+                .as_ref()
+                .filter(|r| options.remap_text && !r.is_empty() && is_text_setting(target) && header.length < 16 << 20);
             match (remap_text, &mut *source) {
                 (Some(remap), source) => {
                     let content = match source {
@@ -352,15 +367,29 @@ impl FileRestorer {
                 return Ok(());
             }
             ctx.journal.backup_file(path)?;
+            fs::write(path, data)?;
         } else {
             ctx.journal.file_created(path);
+            if let Err(e) = fs::write(path, data) {
+                // Same rule as a restored file: no partial left behind, and undo must not later delete
+                // something else that appears at this path.
+                let _ = fs::remove_file(path);
+                if !path.is_file() {
+                    ctx.journal.file_create_abandoned(path);
+                }
+                return Err(e.into());
+            }
         }
-        fs::write(path, data)?;
         ctx.results.file_done(item, data.len() as i64);
         Ok(())
     }
 
-    pub(crate) fn restore_directory(&self, ctx: &RestoreContext, header: &EntryHeader, logical_path: &str) -> Result<()> {
+    pub(crate) fn restore_directory(
+        &self,
+        ctx: &RestoreContext,
+        header: &EntryHeader,
+        logical_path: &str,
+    ) -> Result<()> {
         if ctx.dry_run() {
             return Ok(());
         }
@@ -406,15 +435,46 @@ impl FileRestorer {
     }
 }
 
-fn decide(header: &EntryHeader, target: &mut String, policy: ConflictPolicy, source_computer: &str) -> FileOutcome {
-    let Ok(existing) = fs::metadata(target.as_str()) else { return FileOutcome::Written };
+/// The package's recorded SHA-256 for the file being restored, looked up at most once. Content already in memory is
+/// hashed directly (it was checked against that record when it was read).
+struct PackageHash<'s, 'e, 'r> {
+    source: &'s mut Source<'e, 'r>,
+    resolved: Option<Option<[u8; 32]>>,
+}
+
+impl<'s, 'e, 'r> PackageHash<'s, 'e, 'r> {
+    fn new(source: &'s mut Source<'e, 'r>) -> Self {
+        Self { source, resolved: None }
+    }
+
+    fn get(&mut self) -> Result<Option<[u8; 32]>> {
+        if let Some(hash) = self.resolved {
+            return Ok(hash);
+        }
+        let hash = match &mut *self.source {
+            Source::Bytes(bytes) => Some(Sha256::digest(bytes.as_slice()).into()),
+            Source::Entry(entry) => entry.ensure_content_hash()?,
+        };
+        self.resolved = Some(hash);
+        Ok(hash)
+    }
+}
+
+fn decide(
+    header: &EntryHeader,
+    target: &mut String,
+    policy: ConflictPolicy,
+    source_computer: &str,
+    hash: &mut PackageHash,
+) -> Result<FileOutcome> {
+    let Ok(existing) = fs::metadata(target.as_str()) else { return Ok(FileOutcome::Written) };
     if !existing.is_file() {
-        return FileOutcome::Written;
+        return Ok(FileOutcome::Written);
     }
-    if is_same(&existing, header) {
-        return FileOutcome::SkippedIdentical;
+    if is_same(Path::new(target.as_str()), &existing, header, hash)? {
+        return Ok(FileOutcome::SkippedIdentical);
     }
-    match policy {
+    Ok(match policy {
         ConflictPolicy::Skip => FileOutcome::SkippedExisting,
         ConflictPolicy::Overwrite => FileOutcome::Replaced,
         ConflictPolicy::OverwriteIfNewer => {
@@ -432,20 +492,40 @@ fn decide(header: &EntryHeader, target: &mut String, policy: ConflictPolicy, sou
                 match fs::metadata(&candidate) {
                     Err(_) => {
                         *target = candidate;
-                        return FileOutcome::KeptBoth;
+                        return Ok(FileOutcome::KeptBoth);
                     }
-                    Ok(m) if is_same(&m, header) => return FileOutcome::SkippedIdentical,
+                    Ok(m) if is_same(Path::new(&candidate), &m, header, hash)? => {
+                        return Ok(FileOutcome::SkippedIdentical);
+                    }
                     Ok(_) => {}
                 }
             }
             FileOutcome::SkippedExisting
         }
-    }
+    })
 }
 
-fn is_same(existing: &fs::Metadata, header: &EntryHeader) -> bool {
+/// Same length and a modified time within two seconds (FAT's resolution). That pair is only a pre-filter: when the
+/// package recorded a SHA-256, the existing bytes have to match it too. With no hash, length and time still count
+/// as the same file.
+fn is_same(path: &Path, existing: &fs::Metadata, header: &EntryHeader, hash: &mut PackageHash) -> Result<bool> {
     let modified = existing.modified().map(Timestamp::from_system_time).unwrap_or_default();
-    existing.len() as i64 == header.length && header.modified().seconds_since(modified).abs() <= 2.0
+    if existing.len() as i64 != header.length || header.modified().seconds_since(modified).abs() > 2.0 {
+        return Ok(false);
+    }
+    // The bytes couldn't be checked: let the conflict policy run instead of skipping a file that may differ.
+    let Ok(existing_hash) = hash_file(path) else { return Ok(false) };
+    Ok(match hash.get()? {
+        None => true,
+        Some(recorded) => recorded == existing_hash,
+    })
+}
+
+fn hash_file(path: &Path) -> io::Result<[u8; 32]> {
+    let mut file = open_shared_read(path)?;
+    let mut hasher = Sha256::new();
+    io::copy(&mut file, &mut hasher)?;
+    Ok(hasher.finalize().into())
 }
 
 /// "Report.docx" → "Report (from OLDPC).docx", then "Report (from OLDPC 2).docx" and so on.
