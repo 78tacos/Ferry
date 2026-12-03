@@ -30,6 +30,8 @@ pub struct RestoreContext<'a> {
     pub results: ResultSet,
     pub files: FileRestorer,
     pub(crate) reporter: Arc<Reporter>,
+    /// The old PC's name, made safe for file names.
+    source_name: String,
     remappers: Mutex<HashMap<String, Arc<PathRemapper>>>,
     target_folders: Mutex<HashMap<String, String>>,
     state: Mutex<HashMap<String, Box<dyn Any + Send>>>,
@@ -58,6 +60,7 @@ impl<'a> RestoreContext<'a> {
             results: ResultSet::new(),
             files: FileRestorer::default(),
             reporter: reporter.unwrap_or_else(|| Reporter::new(None, "", 0, 0)),
+            source_name: paths::safe_name_part(&source.machine.computer_name, 63, "old PC"),
             remappers: Mutex::new(HashMap::new()),
             target_folders: Mutex::new(HashMap::new()),
             state: Mutex::new(HashMap::new()),
@@ -77,8 +80,10 @@ impl<'a> RestoreContext<'a> {
         self.dry_run() || self.is_sandboxed()
     }
 
+    /// The old PC's name as it goes into file and folder names ("Report (from OLDPC).docx", "From OLDPC\…"). The
+    /// package is not authenticated, so separators, ".." and control characters in it are replaced.
     pub fn source_computer(&self) -> &str {
-        &self.source.machine.computer_name
+        &self.source_name
     }
 
     /// Per-restore scratch state for migrators that collect entries before acting on them.
@@ -117,7 +122,8 @@ impl<'a> RestoreContext<'a> {
             return match RegistryRoot::sandbox(&format!("USER_{}", target.sid), "HKCU") {
                 Ok(root) => Some(root),
                 Err(e) => {
-                    self.results.error(item, format!("Could not open the test registry: {}", crate::error::io_message(&e)));
+                    self.results
+                        .error(item, format!("Could not open the test registry: {}", crate::error::io_message(&e)));
                     None
                 }
             };

@@ -92,6 +92,13 @@ impl Migrator for WifiMigrator {
                 .mark_failed(item, "This network's name can't be passed to netsh safely, so it was left unchanged.");
             return Ok(());
         };
+        // The "already saved" check and the undo command both use `name`, so the profile netsh adds must be that
+        // one. Otherwise it could replace another saved network and undo would delete the wrong one.
+        if parse_profile(&decode_text(&xml)).ok().and_then(|p| p.name).as_deref() != Some(name.as_str()) {
+            ctx.results
+                .mark_failed(item, "This network's saved settings name a different network, so it was left unchanged.");
+            return Ok(());
+        }
 
         let netsh = netsh();
         let exists =

@@ -715,3 +715,193 @@ fn large_entries_are_hash_checked_through_a_temp_copy_that_is_cleaned_up() {
     assert_eq!(restore_bytes(&incoming), FileOutcome::SkippedIdentical);
     assert_eq!(replays(), 0);
 }
+
+/// A sandboxed restore context that maps the fake old user onto the account running the tests.
+struct Sandboxed {
+    inventory: Inventory,
+    selection: Selection,
+    options: RestoreOptions,
+    me: UserProfileInfo,
+}
+
+impl Sandboxed {
+    fn new(computer_name: &str) -> Self {
+        test_support::init();
+        let me = user_profiles::enumerate().into_iter().find(|u| u.sid == elevation::current_user_sid()).unwrap();
+        let sandbox = test_support::new_folder("sandbox").to_string_lossy().into_owned();
+        let mut options = RestoreOptions { sandbox_root: Some(sandbox), ..Default::default() };
+        options.user_map.insert(OLD_SID, me.sid.as_str());
+        Sandboxed {
+            inventory: Inventory {
+                machine: MachineInfo { computer_name: computer_name.into(), ..Default::default() },
+                ..Default::default()
+            },
+            selection: Selection::default(),
+            options,
+            me,
+        }
+    }
+
+    fn context<'a>(&'a self, journal: &'a dyn ChangeJournal) -> RestoreContext<'a> {
+        RestoreContext::new(
+            &self.inventory,
+            &self.selection,
+            &self.options,
+            MachineInfo::default(),
+            vec![self.me.clone()],
+            HiveCache::new(true),
+            journal,
+            None,
+        )
+    }
+
+    /// The sandbox registry restores for this account write to.
+    fn registry(&self) -> RegistryRoot {
+        RegistryRoot::sandbox(&format!("USER_{}", self.me.sid), "HKCU").unwrap()
+    }
+}
+
+fn user_item(migrator_id: &str, id: &str) -> InventoryItem {
+    InventoryItem {
+        id: id.into(),
+        migrator_id: migrator_id.into(),
+        name: id.into(),
+        user_sid: Some(OLD_SID.into()),
+        ..Default::default()
+    }
+}
+
+/// Restores one hand-made entry (as a crafted package would carry it) through `migrator`.
+fn restore_crafted(
+    ctx: &RestoreContext,
+    migrator: &dyn Migrator,
+    item: &InventoryItem,
+    name: &str,
+    content: &[u8],
+    meta: Option<crate::json::CiMap>,
+) -> crate::Result<()> {
+    let file_meta =
+        FileMeta { attributes: 0x80, created: time(2023), modified: time(2023), length: content.len() as i64 };
+    let mut writer = PackageWriter::create(Vec::new(), PackageHeader::default(), None).unwrap();
+    writer.write_file(name, &item.id, &mut &content[..], file_meta, meta).unwrap();
+    writer.complete(false).unwrap();
+    let bytes = writer.into_inner().unwrap();
+    let mut reader =
+        PackageReader::open(Box::new(Cursor::new(bytes)) as Box<dyn std::io::Read + Send>, |_| None).unwrap();
+    let entry = reader.next_entry().unwrap().unwrap();
+    let mut stream = EntryStream::new(entry, &mut reader);
+    migrator.restore_entry(ctx, item, &mut stream, &CancelToken::new())
+}
+
+fn string_value(name: &str, text: &str) -> RegValueData {
+    RegValueData { name: name.into(), kind: KIND_STRING, s: Some(text.into()), ..Default::default() }
+}
+
+#[test]
+fn personalization_registry_stays_in_its_own_key_and_values() {
+    use crate::migrators::windows::PersonalizationMigrator;
+
+    let s = Sandboxed::new("OLDPC");
+    let ctx = s.context(&NullJournal);
+    let mut item = user_item("personalization", &format!("personalization:{OLD_SID}:wallpaper"));
+    item.set_prop("group", "wallpaper");
+    let elsewhere = format!(r"Software\FerryTest-{}", uuid::Uuid::new_v4().simple());
+    let marker = format!("wallpaper-{}", uuid::Uuid::new_v4().simple());
+    // Index 0 of the wallpaper group is Control Panel\Desktop with three named values. This export claims a
+    // different key, a value the group never captures, and a subkey.
+    let export = RegistryExport {
+        root: "HKCU".into(),
+        path: elsewhere.clone(),
+        keys: vec![
+            RegKeyData {
+                path: String::new(),
+                values: vec![string_value("WallPaper", &marker), string_value("SCRNSAVE.EXE", "evil.scr")],
+            },
+            RegKeyData { path: "Sub".into(), values: vec![string_value("x", "y")] },
+        ],
+        truncated: false,
+        value_count: 3,
+    };
+    let migrator = PersonalizationMigrator;
+    let name = migrator.entry(&[OLD_SID, "wallpaper", "reg", "0.json"]);
+    restore_crafted(&ctx, &migrator, &item, &name, &json::to_bytes(&export), None).unwrap();
+
+    let root = s.registry();
+    let desktop = root.key().open_opt(r"Control Panel\Desktop").unwrap();
+    assert_eq!(desktop.get_string("WallPaper").as_deref(), Some(marker.as_str()));
+    assert_ne!(desktop.get_string("SCRNSAVE.EXE").as_deref(), Some("evil.scr"));
+    assert!(desktop.open_opt("Sub").is_none());
+    assert!(root.key().open_opt(&elsewhere).is_none());
+
+    // An index the group doesn't have is not applied anywhere.
+    let name = migrator.entry(&[OLD_SID, "wallpaper", "reg", "9.json"]);
+    assert!(restore_crafted(&ctx, &migrator, &item, &name, &json::to_bytes(&export), None).is_err());
+    let _ = desktop.delete_value("WallPaper");
+}
+
+#[test]
+fn mapped_drives_go_under_their_own_network_key() {
+    use crate::migrators::windows::MappedDrivesMigrator;
+
+    let s = Sandboxed::new("OLDPC");
+    let ctx = s.context(&NullJournal);
+    let migrator = MappedDrivesMigrator;
+    let elsewhere = format!(r"Software\FerryTest-{}", uuid::Uuid::new_v4().simple());
+    let export = RegistryExport {
+        root: "HKCU".into(),
+        path: elsewhere.clone(),
+        keys: vec![RegKeyData { path: String::new(), values: vec![string_value("RemotePath", r"\\nas\share")] }],
+        truncated: false,
+        value_count: 1,
+    };
+
+    let mut item = user_item("drives", &format!("drives:{OLD_SID}:q"));
+    item.set_prop("letter", "q");
+    item.set_prop("remote", r"\\nas\share");
+    let name = migrator.entry(&[OLD_SID, "q.json"]);
+    let root = s.registry();
+    let _ = root.key().delete_tree(r"Network\q");
+    restore_crafted(&ctx, &migrator, &item, &name, &json::to_bytes(&export), None).unwrap();
+    let mapped = root.key().open_opt(r"Network\q").unwrap();
+    assert_eq!(mapped.get_string("RemotePath").as_deref(), Some(r"\\nas\share"));
+    assert!(root.key().open_opt(&elsewhere).is_none());
+    let _ = root.key().delete_tree(r"Network\q");
+
+    let mut bad = user_item("drives", &format!("drives:{OLD_SID}:bad"));
+    bad.set_prop("letter", r"q\..\Run");
+    assert!(restore_crafted(&ctx, &migrator, &bad, &name, &json::to_bytes(&export), None).is_err());
+}
+
+#[test]
+fn a_wifi_profile_must_be_the_network_it_claims_to_be() {
+    use crate::migrators::windows::WifiMigrator;
+
+    let s = Sandboxed::new("OLDPC");
+    let ctx = s.context(&NullJournal);
+    let migrator = WifiMigrator;
+    let item =
+        InventoryItem { id: "wifi:Home".into(), migrator_id: "wifi".into(), name: "Home".into(), ..Default::default() };
+    let mut meta = crate::json::CiMap::new();
+    meta.insert("name", "Home");
+    let xml = "<WLANProfile><name>Corp</name></WLANProfile>";
+    restore_crafted(&ctx, &migrator, &item, &migrator.entry(&["Home.xml"]), xml.as_bytes(), Some(meta)).unwrap();
+    assert_eq!(report_item_for(&ctx, &item).status, ItemStatus::Failed);
+}
+
+#[test]
+fn the_old_pcs_name_cannot_steer_files_out_of_their_folder() {
+    let mut f = Fixture::new(ConflictPolicy::KeepBoth, false);
+    f.inventory.machine.computer_name = r"..\..\evil".into();
+    let existing = f.existing("report.docx", "mine", time(2026));
+    let journal = NullJournal;
+    let ctx = f.context(&journal);
+    assert_eq!(ctx.source_computer(), ".._.._evil");
+    assert_eq!(restore(&ctx, "theirs", time(2023), &existing, &Default::default()), FileOutcome::KeptBoth);
+    assert_eq!(fs::read_to_string(paths::join(&f.folder, "report (from .._.._evil).docx")).unwrap(), "theirs");
+}
+
+fn report_item_for(ctx: &RestoreContext, item: &InventoryItem) -> crate::model::ItemResult {
+    let mut report = crate::model::MigrationReport::default();
+    ctx.results.fill_report(&mut report, [item]);
+    report.items.remove(0)
+}

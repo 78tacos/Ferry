@@ -310,9 +310,19 @@ pub mod powershell {
         get(value, name).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
     }
 
-    /// Quotes a value as a PowerShell single-quoted string literal.
+    /// Quotes a value as a PowerShell single-quoted string literal. PowerShell also ends such a literal at the
+    /// curly single quotes (U+2018 to U+201B), so every one of them is doubled, as its own escaping does.
     pub fn quote(value: &str) -> String {
-        format!("'{}'", value.replace('\'', "''"))
+        let mut out = String::with_capacity(value.len() + 2);
+        out.push('\'');
+        for c in value.chars() {
+            if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+                out.push(c);
+            }
+            out.push(c);
+        }
+        out.push('\'');
+        out
     }
 }
 
@@ -418,5 +428,40 @@ pub(crate) mod tests {
         assert_eq!(format_arguments(&["delete", ""]), r#"delete """#);
         assert_eq!(format_arguments(&[r"C:\Program Files\"]), r#""C:\Program Files\\""#);
         assert_eq!(format_arguments(&[r#"a\"b c"#]), r#""a\\\"b c""#);
+    }
+
+    const TRICKY: [&str; 5] =
+        ["it's", "a\u{2019}b", "\u{2018}\u{2019}\u{201A}\u{201B}'", "x\u{2019}; exit 7; \u{2019}", ""];
+
+    #[test]
+    fn powershell_quoting_doubles_every_kind_of_single_quote() {
+        assert_eq!(powershell::quote("it's"), "'it''s'");
+        assert_eq!(powershell::quote("a\u{2019}b"), "'a\u{2019}\u{2019}b'");
+        assert_eq!(powershell::quote("plain"), "'plain'");
+    }
+
+    /// PowerShell itself reads each quoted value back unchanged (printed as UTF-16 code units, so the console's
+    /// code page doesn't matter).
+    #[test]
+    fn powershell_reads_quoted_values_back_unchanged() {
+        use base64::Engine;
+
+        let script = TRICKY
+            .iter()
+            .map(|v| format!("(({}).ToCharArray() | ForEach-Object {{ [int]$_ }}) -join ','", powershell::quote(v)))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+        let exe = system32(r"WindowsPowerShell\v1.0\powershell.exe");
+        let output = std::process::Command::new(exe)
+            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let lines: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect();
+        let expected: Vec<String> =
+            TRICKY.iter().map(|v| v.encode_utf16().map(|u| u.to_string()).collect::<Vec<_>>().join(",")).collect();
+        assert_eq!(lines, expected);
     }
 }

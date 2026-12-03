@@ -72,6 +72,25 @@ pub fn relative_to(path: &str, root: &str) -> Option<String> {
     rest.strip_prefix('\\').map(str::to_string)
 }
 
+/// `text` made safe to use inside one file or folder name: characters Windows doesn't allow in names, and control
+/// characters, become '_'; surrounding spaces and trailing dots go; it is cut to `max_chars`. `fallback` when
+/// nothing usable is left (".." included).
+pub fn safe_name_part(text: &str, max_chars: usize, fallback: &str) -> String {
+    let cleaned: String =
+        text.chars()
+            .take(max_chars)
+            .map(|c| {
+                if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+    let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() { fallback.to_string() } else { trimmed.to_string() }
+}
+
 /// Joins path parts with backslashes.
 pub fn join(base: &str, rest: &str) -> String {
     if base.is_empty() {
@@ -187,6 +206,18 @@ pub fn replace_ci(text: &str, from: &str, to: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_parts_cannot_carry_separators_or_parent_steps() {
+        assert_eq!(safe_name_part("OLDPC", 63, "old PC"), "OLDPC");
+        assert_eq!(safe_name_part(r"..\..\evil", 63, "old PC"), ".._.._evil");
+        assert_eq!(safe_name_part("a/b:c*d", 63, "old PC"), "a_b_c_d");
+        assert_eq!(safe_name_part("line\r\n[Profile0]", 63, "old PC"), "line__[Profile0]");
+        assert_eq!(safe_name_part("..", 63, "old PC"), "old PC");
+        assert_eq!(safe_name_part(" PC. ", 63, "old PC"), "PC");
+        assert_eq!(safe_name_part("", 63, "old PC"), "old PC");
+        assert_eq!(safe_name_part(&"x".repeat(100), 63, "old PC").len(), 63);
+    }
 
     #[test]
     fn roots_and_relations() {

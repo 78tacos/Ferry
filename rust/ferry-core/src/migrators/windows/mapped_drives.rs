@@ -2,7 +2,7 @@
 
 use super::get_sz;
 use crate::engine::{CaptureContext, EntryStream, RestoreContext, ScanContext};
-use crate::error::{CancelToken, Result};
+use crate::error::{CancelToken, Error, Result};
 use crate::infrastructure::registry::{CaptureFilter, RegistryExport};
 use crate::migrators::Migrator;
 use crate::model::{InventoryItem, MigrationCategory};
@@ -71,10 +71,14 @@ impl Migrator for MappedDrivesMigrator {
         _cancel: &CancelToken,
     ) -> Result<()> {
         let Some(target) = ctx.try_get_target_user(item) else { return Ok(()) };
+        // A drive letter, and the settings go under its own Network key whatever path the package recorded.
+        let letter = item.prop("letter").unwrap_or_default();
+        if letter.len() != 1 || !letter.chars().all(|c| c.is_ascii_alphabetic()) {
+            return Err(Error::msg(format!("\"{letter}\" is not a drive letter.")));
+        }
         let export: RegistryExport = entry.read_json()?;
         let Some(root) = ctx.user_registry(item, target) else { return Ok(()) };
 
-        let letter = item.prop("letter").unwrap_or_default();
         if let Some(current) = root.key().open_opt(&format!(r"Network\{letter}")).and_then(|k| get_sz(&k, "RemotePath"))
         {
             if item.prop("remote").is_some_and(|r| r.to_lowercase() == current.to_lowercase()) {
@@ -92,7 +96,7 @@ impl Migrator for MappedDrivesMigrator {
             return Ok(());
         }
         // Saved credentials can't move; the user is asked for them on first use if the share needs them.
-        let result = root.apply(&export, ctx.journal, ctx.dry_run(), None, None);
+        let result = root.apply(&export, ctx.journal, ctx.dry_run(), None, Some(&format!(r"Network\{letter}")));
         for error in result.errors {
             ctx.results.warn(item, error);
         }

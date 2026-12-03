@@ -316,7 +316,22 @@ impl Migrator for PersonalizationMigrator {
                 ctx.restore_file(entry, item, &path, &options, cancel)?;
             }
             "reg" => {
+                let spec = tail
+                    .strip_suffix(".json")
+                    .and_then(|i| i.parse::<usize>().ok())
+                    .and_then(|i| group.registry.get(i))
+                    .ok_or_else(|| Error::msg(format!("{} isn't part of this setting.", entry.name())))?;
                 let mut export: RegistryExport = entry.read_json()?;
+                // Only what this group captures: its own key (with subkeys only for a tree) and only its named
+                // values, so a package can't use a setting to write somewhere else in the user's registry.
+                if !spec.recursive {
+                    export.keys.retain(|k| k.path.is_empty());
+                }
+                if let Some(only) = spec.only_values {
+                    for key in &mut export.keys {
+                        key.values.retain(|v| only.iter().any(|o| o.eq_ignore_ascii_case(&v.name)));
+                    }
+                }
                 let Some(root) = ctx.user_registry(item, target) else { return Ok(()) };
                 let wallpaper = ctx
                     .with_state::<HashMap<String, String>, _>(WALLPAPER_STATE, |restored| {
@@ -330,7 +345,7 @@ impl Migrator for PersonalizationMigrator {
                         }
                     }
                 }
-                let result = root.apply(&export, ctx.journal, ctx.dry_run(), Some(&remap), None);
+                let result = root.apply(&export, ctx.journal, ctx.dry_run(), Some(&remap), Some(spec.path));
                 for error in result.errors.into_iter().take(5) {
                     ctx.results.warn(item, error);
                 }
