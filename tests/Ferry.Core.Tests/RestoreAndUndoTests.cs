@@ -82,6 +82,33 @@ public sealed class RestoreAndUndoTests : IDisposable
     }
 
     [Fact]
+    public async Task AFailedCreateDoesNotLetUndoDeleteAFilePlantedLater()
+    {
+        // The create is journaled before the write. A directory already at the path fails that write, the
+        // partial is removed, and a file placed there afterwards is not one the migration kept.
+        var (context, journal, results, item) = Context(ConflictPolicy.KeepBoth);
+        var target = Path.Combine(folder, "created-then-removed.txt");
+        Directory.CreateDirectory(target);
+
+        var outcome = await context.Files.RestoreAsync(await Entry("migrated", OldTime), item, target, default);
+
+        Assert.Equal(FileOutcome.Failed, outcome);
+        Assert.Equal(1, results.For(item).FilesFailed);
+        if (Directory.Exists(target))
+            Directory.Delete(target);
+        else if (File.Exists(target))
+            File.Delete(target);
+        await File.WriteAllTextAsync(target, "planted after the failed restore");
+
+        journal.Complete(UndoStatus.Completed);
+        journal.Dispose();
+        var report = await UndoEngine.UndoAsync(journal.Id, null, default, platformServices: false);
+
+        Assert.False(report.HasFailures);
+        Assert.Equal("planted after the failed restore", await File.ReadAllTextAsync(target));
+    }
+
+    [Fact]
     public async Task KeepBothSavesAlongsideAndDoesNotPileUpOnRerun()
     {
         var existing = Existing("report.docx", "mine", NewTime);
@@ -93,6 +120,63 @@ public sealed class RestoreAndUndoTests : IDisposable
 
         Assert.Equal(FileOutcome.SkippedIdentical, await context.Files.RestoreAsync(await Entry("theirs", OldTime), item, existing, default));
         Assert.False(File.Exists(Path.Combine(folder, "report (from OLDPC 2).docx")));
+    }
+
+    [Fact]
+    public async Task CrossVolumeFileReplaceCopiesTheOriginalAndUndoRestoresIt()
+    {
+        var existing = Existing("xvol-settings.ini", "original", NewTime);
+        var (context, journal, _, item) = Context(ConflictPolicy.Overwrite);
+        journal.UseCrossVolumeCopy((source, destination) =>
+        {
+            Assert.Equal("original", File.ReadAllText(source));
+            Assert.False(File.Exists(destination));
+        });
+
+        Assert.Equal(FileOutcome.Replaced, await context.Files.RestoreAsync(await Entry("migrated", OldTime), item, existing, default));
+        Assert.Equal("migrated", File.ReadAllText(existing));
+        var backup = Directory.EnumerateFiles(Path.Combine(journal.Directory, "backup")).Single();
+        Assert.Equal("original", File.ReadAllText(backup));
+
+        journal.Dispose();
+        var report = await UndoEngine.UndoAsync(journal.Id, null, default, platformServices: false);
+        Assert.False(report.HasFailures);
+        Assert.Equal("original", File.ReadAllText(existing));
+        Assert.False(File.Exists(backup));
+    }
+
+    [Fact]
+    public async Task CrossVolumeDirectoryReplaceCopiesTheOriginalAndUndoRestoresIt()
+    {
+        var dir = Path.Combine(folder, "xvol-profile");
+        Directory.CreateDirectory(Path.Combine(dir, "Local"));
+        await File.WriteAllTextAsync(Path.Combine(dir, "Preferences"), "original");
+        await File.WriteAllTextAsync(Path.Combine(dir, "Local", "Cookies"), "session");
+
+        var journal = RollbackJournal.Create("OLDPC", []);
+        var copied = new List<string>();
+        journal.UseCrossVolumeCopy((source, _) =>
+        {
+            Assert.True(File.Exists(source));
+            copied.Add(source);
+        });
+        journal.BackupDirectory(dir);
+
+        Assert.False(Directory.Exists(dir));
+        Assert.Equal(2, copied.Count);
+        var saved = Directory.EnumerateDirectories(Path.Combine(journal.Directory, "backup")).Single();
+        Assert.False(File.Exists(RollbackJournal.IncompleteBackupMarker(saved)));
+        Assert.Equal("original", await File.ReadAllTextAsync(Path.Combine(saved, "Preferences")));
+        Assert.Equal("session", await File.ReadAllTextAsync(Path.Combine(saved, "Local", "Cookies")));
+
+        Directory.CreateDirectory(dir);
+        await File.WriteAllTextAsync(Path.Combine(dir, "Preferences"), "migrated");
+        journal.Dispose();
+        var report = await UndoEngine.UndoAsync(journal.Id, null, default, platformServices: false);
+        Assert.False(report.HasFailures);
+        Assert.Equal("original", await File.ReadAllTextAsync(Path.Combine(dir, "Preferences")));
+        Assert.Equal("session", await File.ReadAllTextAsync(Path.Combine(dir, "Local", "Cookies")));
+        Assert.False(Directory.Exists(saved));
     }
 
     [Fact]
@@ -129,6 +213,22 @@ public sealed class RestoreAndUndoTests : IDisposable
         var (context, _, results, item) = Context(ConflictPolicy.Overwrite);
         Assert.Equal(FileOutcome.SkippedIdentical, await context.Files.RestoreAsync(await Entry("same", OldTime), item, existing, default));
         Assert.Equal(1, results.For(item).FilesSkipped);
+    }
+
+    [Fact]
+    public async Task SameSizeAndTimestampWithDifferentBytesIsOverwritten()
+    {
+        // Length and a timestamp within two seconds used to count as the same file, so Overwrite kept the old bytes.
+        var existing = Existing("collision.txt", "aaaa", OldTime);
+        Assert.InRange(Math.Abs((File.GetLastWriteTimeUtc(existing) - OldTime).TotalSeconds), 0, 2);
+        var (context, _, results, item) = Context(ConflictPolicy.Overwrite);
+
+        var outcome = await context.Files.RestoreAsync(await Entry("bbbb", OldTime), item, existing, default);
+
+        Assert.Equal(FileOutcome.Replaced, outcome);
+        Assert.Equal("bbbb", File.ReadAllText(existing));
+        Assert.Equal(0, results.For(item).FilesSkipped);
+        Assert.Equal(1, results.For(item).FilesDone);
     }
 
     [Fact]

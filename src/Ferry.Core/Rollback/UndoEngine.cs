@@ -40,14 +40,26 @@ public static class UndoEngine
     }
 
     /// <summary>Reverses every recorded change, newest first. Keeps going past individual failures.</summary>
-    public static async Task<MigrationReport> UndoAsync(string id, IProgress<MigrationProgress>? progress, CancellationToken ct)
+    public static Task<MigrationReport> UndoAsync(string id, IProgress<MigrationProgress>? progress, CancellationToken ct) =>
+        UndoAsync(id, progress, ct, platformServices: true);
+
+    /// <param name="platformServices">
+    /// False only in tests that run where kernel32 cannot load. Skips the power request and the machine summary,
+    /// neither of which reverses the journal. Production undo always passes true.
+    /// </param>
+    internal static async Task<MigrationReport> UndoAsync(string id, IProgress<MigrationProgress>? progress, CancellationToken ct, bool platformServices)
     {
         var info = Find(id) ?? throw new InvalidOperationException($"No undo data with id {id}.");
         if (info.Status == UndoStatus.Undone)
             throw new InvalidOperationException("This migration has already been undone.");
 
-        using var awake = KeepAwake.Start("Ferry is undoing a migration");
-        var report = new MigrationReport { Kind = OperationKind.Undo, Target = SystemInfo.Collect(), UndoId = id };
+        using IDisposable? awake = platformServices ? KeepAwake.Start("Ferry is undoing a migration") : null;
+        var report = new MigrationReport
+        {
+            Kind = OperationKind.Undo,
+            Target = platformServices ? SystemInfo.Collect() : new MachineInfo(),
+            UndoId = id,
+        };
         var files = new ItemResult { ItemId = "undo:files", Name = "Files and folders", Category = MigrationCategory.Files };
         var registry = new ItemResult { ItemId = "undo:registry", Name = "Registry settings", Category = MigrationCategory.WindowsSettings };
         var commands = new ItemResult { ItemId = "undo:commands", Name = "Wi-Fi, printers, apps and other changes", Category = MigrationCategory.WindowsSettings };
@@ -81,6 +93,9 @@ public static class UndoEngine
             ? (await ReadLinesSharedAsync(progressPath, ct).ConfigureAwait(false)).Select(l => int.TryParse(l, out var n) ? n : -1).ToHashSet()
             : [];
         await using var progressLog = new StreamWriter(new FileStream(progressPath, FileMode.Append, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
+        // Pairing is redone from the whole journal, including lines already listed in undone.txt, so a crash
+        // after only one of the two lines is marked undone still suppresses the failed create.
+        var suppressedFileCreates = SuppressedFileCreates(records);
         try
         {
             for (var i = records.Count - 1; i >= 0; i--)
@@ -97,8 +112,16 @@ public static class UndoEngine
                     switch (r.Op)
                     {
                         case JournalRecord.FileCreatedOp:
-                            DeleteFile(r.Path!);
-                            files.FilesDone++;
+                            // A later fileCreateAbandoned means the restore already deleted this file. Leave
+                            // whatever is at the path now (a retry, or a file the user added) alone.
+                            if (!suppressedFileCreates.Contains(i))
+                            {
+                                DeleteFile(r.Path!);
+                                files.FilesDone++;
+                            }
+                            break;
+                        case JournalRecord.FileCreateAbandonedOp:
+                            // Bookkeeping for the matching fileCreated. Nothing was left at the path.
                             break;
                         case JournalRecord.FileReplacedOp:
                         {
@@ -109,7 +132,7 @@ public static class UndoEngine
                             {
                                 DeleteFile(r.Path!);
                                 Directory.CreateDirectory(Path.GetDirectoryName(r.Path!)!);
-                                File.Move(saved, r.Path!, overwrite: true);
+                                RollbackJournal.MoveFile(saved, r.Path!);
                             }
                             files.FilesDone++;
                             break;
@@ -120,8 +143,11 @@ public static class UndoEngine
                             break;
                         case JournalRecord.DirReplacedOp:
                         {
+                            // Same rule as a file: the record is written before the original is moved aside. A missing
+                            // backup, or one whose cross-volume copy did not finish, is not authoritative. Leave the
+                            // surviving original alone.
                             var saved = Path.Combine(backup, r.Backup!);
-                            if (Directory.Exists(saved))
+                            if (RollbackJournal.IsCompleteDirectoryBackup(saved))
                             {
                                 if (Directory.Exists(r.Path))
                                     Directory.Delete(r.Path!, recursive: true);
@@ -216,6 +242,38 @@ public static class UndoEngine
         }
         using var target = baseKey.CreateSubKey(r.Reg!.Path, writable: true);
         target.SetValue(r.Name ?? "", r.Previous.ToRegistryObject(null), r.Previous.Kind);
+    }
+
+    /// <summary>
+    /// Indexes of <see cref="JournalRecord.FileCreatedOp"/> lines cancelled by a later
+    /// <see cref="JournalRecord.FileCreateAbandonedOp"/> for the same path. Each abandoned record cancels
+    /// one earlier create, newest first, so a retry that really did write the file is still undone.
+    /// </summary>
+    private static HashSet<int> SuppressedFileCreates(IReadOnlyList<JournalRecord> records)
+    {
+        var suppressed = new HashSet<int>();
+        var pending = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = records.Count - 1; i >= 0; i--)
+        {
+            var record = records[i];
+            if (record.Path is not { Length: > 0 } path)
+                continue;
+            switch (record.Op)
+            {
+                case JournalRecord.FileCreateAbandonedOp:
+                    pending.TryGetValue(path, out var abandoned);
+                    pending[path] = abandoned + 1;
+                    break;
+                case JournalRecord.FileCreatedOp when pending.TryGetValue(path, out var waiting) && waiting > 0:
+                    suppressed.Add(i);
+                    if (waiting == 1)
+                        pending.Remove(path);
+                    else
+                        pending[path] = waiting - 1;
+                    break;
+            }
+        }
+        return suppressed;
     }
 
     private static void DeleteFile(string path)

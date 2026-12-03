@@ -74,12 +74,12 @@ public sealed class UserFilesMigrator : MigratorBase
                 tasks.Add(MeasureAsync(item, path, FolderRules(context.Exclusions), ct));
             }
 
-            foreach (var dir in SafeDirectories(user.ProfilePath))
+            foreach (var dir in DirectoryListing.SafeDirectories(user.ProfilePath))
             {
                 var name = Path.GetFileName(dir);
                 if (SkippedProfileFolders.Contains(name) || knownPaths.Any(k => string.Equals(k, dir, StringComparison.OrdinalIgnoreCase)) ||
                     user.OneDriveRoots.Any(r => string.Equals(r, dir, StringComparison.OrdinalIgnoreCase)) ||
-                    name.StartsWith("OneDrive", StringComparison.OrdinalIgnoreCase) || IsLink(dir))
+                    name.StartsWith("OneDrive", StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 var item = NewItem($"{user.Sid}:{ProfileFolderKind}:{name}", user.AccountName, name, user.Sid);
@@ -160,29 +160,33 @@ public sealed class UserFilesMigrator : MigratorBase
         // files/<sid>/<kind>/<key>/<relative>  or  files/<sid>/r/<file>
         var rest = EntryNames.After(entry.Name, Entry(item.UserSid!))!;
         var (kind, tail) = EntryNames.SplitFirst(rest);
-        string logicalPath;
+        string? logicalPath;
         switch (kind)
         {
             case KnownFolderKind:
             {
                 var (folderKey, relative) = EntryNames.SplitFirst(tail);
                 var folder = KnownFolders.ByKey(folderKey);
-                var root = folder is null ? Path.Combine(target.ProfilePath, folderKey) : context.TargetFolder(target, folder);
-                logicalPath = Path.Combine(root, relative);
+                // An unknown key is a name from the package, not a folder this PC resolved, so it stays under the profile.
+                logicalPath = folder is null
+                    ? await JoinUnderAsync(context, item, entry, target.ProfilePath, Path.Combine(folderKey, relative), ct).ConfigureAwait(false)
+                    : await JoinUnderAsync(context, item, entry, context.TargetFolder(target, folder), relative, ct).ConfigureAwait(false);
                 break;
             }
             case ProfileFolderKind:
             {
                 var (folderName, relative) = EntryNames.SplitFirst(tail);
-                logicalPath = Path.Combine(target.ProfilePath, folderName, relative);
+                logicalPath = await JoinUnderAsync(context, item, entry, target.ProfilePath, Path.Combine(folderName, relative), ct).ConfigureAwait(false);
                 break;
             }
             case ProfileRootKind:
-                logicalPath = Path.Combine(target.ProfilePath, tail);
+                logicalPath = await JoinUnderAsync(context, item, entry, target.ProfilePath, tail, ct).ConfigureAwait(false);
                 break;
             default:
                 return;
         }
+        if (logicalPath is null)
+            return;
 
         context.Status(item, logicalPath);
         if (entry.Kind == EntryKind.Directory)
@@ -208,30 +212,6 @@ public sealed class UserFilesMigrator : MigratorBase
             if (excluded.IsExcluded(file.Name) || FileWalker.IsCloudOnly(file.Attributes) || (file.Attributes & FileAttributes.ReparsePoint) != 0)
                 continue;
             yield return file;
-        }
-    }
-
-    private static IEnumerable<string> SafeDirectories(string path)
-    {
-        try
-        {
-            return Directory.EnumerateDirectories(path).ToList();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return [];
-        }
-    }
-
-    private static bool IsLink(string dir)
-    {
-        try
-        {
-            return new DirectoryInfo(dir).LinkTarget is not null;
-        }
-        catch
-        {
-            return true;
         }
     }
 }
