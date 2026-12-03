@@ -9,6 +9,7 @@ pub mod windows;
 
 use crate::engine::{CaptureContext, EntryStream, RestoreContext, ScanContext};
 use crate::error::{CancelToken, Result};
+use crate::infrastructure::package_paths;
 use crate::model::{InventoryItem, MigrationCategory};
 use crate::packaging::entry_name;
 
@@ -59,6 +60,24 @@ pub trait Migrator: Send + Sync {
         all.extend_from_slice(parts);
         entry_name(&all)
     }
+}
+
+/// The destination for one package entry: `root` plus `relative`. None when `relative` would leave `root`: the entry
+/// is counted as a failed file, its content is discarded, and the rest of the restore continues.
+pub(crate) fn join_under(
+    ctx: &RestoreContext,
+    item: &InventoryItem,
+    entry: &mut EntryStream,
+    root: &str,
+    relative: &str,
+) -> Result<Option<String>> {
+    if let Some(path) = package_paths::try_combine_under(root, relative) {
+        return Ok(Some(path));
+    }
+    let shown = if relative.is_empty() { entry.name().to_string() } else { relative.to_string() };
+    ctx.results.file_failed(item, &shown, "it points outside the destination folder, so it was not restored.");
+    entry.skip()?;
+    Ok(None)
 }
 
 /// Every migrator Ferry ships with. Order of restore is by [`Migrator::order`], not by this list.

@@ -535,3 +535,62 @@ fn browsers_office_and_app_settings_round_trip() {
     assert!(!rt.exists(ROAMING, r"SomeEditor\logs"));
     assert_eq!(rt.read(LOCAL, r"SomeTool\state.dat"), "local");
 }
+
+/// A crafted entry name walking out of the folder the migrator chose is refused and counted as a failed file;
+/// the rest of the item still restores. Ported from Ferry 1.0's PackagePathTests.
+#[test]
+fn dot_dot_entry_is_not_written_outside_the_destination() {
+    use crate::migrators::folders::{FoldersMigrator, key_for};
+
+    let mut fixture = Fixture::new(ConflictPolicy::Overwrite, false);
+    let parent = fixture.folder.clone();
+    let destination = paths::join(&parent, "dest");
+    fs::create_dir_all(&destination).unwrap();
+    // The migrator chose this absolute folder (as it would D:\Projects). Only the entry's tail is from the package.
+    const SOURCE: &str = r"D:\Projects";
+    fixture.options.folder_map.insert(SOURCE, destination.as_str());
+    let key = key_for(SOURCE);
+    let mut item = InventoryItem {
+        id: format!("folders:{key}"),
+        migrator_id: "folders".into(),
+        name: "Projects".into(),
+        ..Default::default()
+    };
+    item.set_prop("path", SOURCE);
+
+    let meta = FileMeta { attributes: 0x80, created: time(2020), modified: time(2020), length: 5 };
+    let mut writer = PackageWriter::create(Vec::new(), PackageHeader::default(), None).unwrap();
+    writer.write_file(&format!("folders/{key}/readme.txt"), &item.id, &mut &b"hello"[..], meta, None).unwrap();
+    // The shape the walker writes: a backslash-separated relative path, here walking out of the folder.
+    writer.write_file(&format!("folders/{key}/..\\escaped.txt"), &item.id, &mut &b"pwned"[..], meta, None).unwrap();
+    writer.complete(false).unwrap();
+    let bytes = writer.into_inner().unwrap();
+    let mut reader =
+        PackageReader::open(Box::new(Cursor::new(bytes)) as Box<dyn std::io::Read + Send>, |_| None).unwrap();
+
+    let ctx = fixture.context(&NullJournal);
+    let migrator = FoldersMigrator::default();
+    for _ in 0..2 {
+        let entry = reader.next_entry().unwrap().unwrap();
+        let mut stream = EntryStream::new(entry, &mut reader);
+        migrator.restore_entry(&ctx, &item, &mut stream, &CancelToken::new()).unwrap();
+    }
+    ctx.drain_files().unwrap();
+
+    assert_eq!(fs::read_to_string(paths::join(&destination, "readme.txt")).unwrap(), "hello");
+    assert!(!Path::new(&paths::join(&parent, "escaped.txt")).exists());
+    let mut report = crate::model::MigrationReport::default();
+    ctx.results.fill_report(&mut report, [&item]);
+    assert_eq!(report.items[0].files_done, 1);
+    assert_eq!(report.items[0].files_failed, 1);
+    for file in walkdir_files(Path::new(&parent)) {
+        assert_ne!(fs::read_to_string(&file).unwrap_or_default(), "pwned", "{}", file.display());
+    }
+}
+
+fn walkdir_files(root: &Path) -> Vec<std::path::PathBuf> {
+    crate::infrastructure::walker::Walker::new(root, None, None)
+        .filter(|e| !e.is_directory)
+        .map(|e| e.full_path)
+        .collect()
+}

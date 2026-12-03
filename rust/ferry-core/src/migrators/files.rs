@@ -6,11 +6,11 @@ use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::Migrator;
+use super::{Migrator, join_under};
 use crate::engine::{CaptureContext, EntryStream, RestoreContext, RestoreFileOptions, ScanContext};
 use crate::error::{CancelToken, Result};
 use crate::infrastructure::exclusions::ExclusionRules;
-use crate::infrastructure::fs_util::{ATTR_REPARSE_POINT, FileInfo};
+use crate::infrastructure::fs_util::{ATTR_REPARSE_POINT, FileInfo, safe_directories};
 use crate::infrastructure::known_folders;
 use crate::infrastructure::paths;
 use crate::infrastructure::walker::{Walker, is_cloud_only};
@@ -107,22 +107,6 @@ fn root_files(profile_path: &str, rules: &ExclusionRules) -> Vec<RootFile> {
     files
 }
 
-pub(crate) fn safe_directories(path: &str) -> Vec<PathBuf> {
-    fs::read_dir(path)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink()))
-                .map(|e| e.path())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Symbolic links and junctions (unreadable counts as a link: skip it).
-pub(crate) fn is_link(dir: &Path) -> bool {
-    fs::symlink_metadata(dir).map(|m| m.file_type().is_symlink()).unwrap_or(true)
-}
 
 /// Measures folders on threads (one per folder) and fills in the items' sizes.
 pub(crate) fn measure_all(jobs: Vec<(InventoryItem, String, ExclusionRules)>) -> Vec<InventoryItem> {
@@ -205,7 +189,6 @@ impl Migrator for UserFilesMigrator {
                     || known_paths.iter().any(|k| k.eq_ignore_ascii_case(&dir_text))
                     || user.one_drive_roots.iter().any(|r| r.eq_ignore_ascii_case(&dir_text))
                     || paths::starts_with_ci(&name, "OneDrive")
-                    || is_link(&dir)
                 {
                     continue;
                 }
@@ -299,24 +282,27 @@ impl Migrator for UserFilesMigrator {
 
         // files/<sid>/<kind>/<key>/<relative>  or  files/<sid>/r/<file>
         let prefix = self.entry(&[item.user_sid.as_deref().unwrap_or_default()]);
-        let Some(rest) = entry_after(entry.name(), &prefix) else { return Ok(()) };
-        let (kind, tail) = entry_split_first(rest);
+        let Some(rest) = entry_after(entry.name(), &prefix).map(str::to_string) else { return Ok(()) };
+        let (kind, tail) = entry_split_first(&rest);
+        let profile = &target.profile_path;
         let logical_path = match kind {
             KNOWN_FOLDER_KIND => {
                 let (folder_key, relative) = entry_split_first(tail);
-                let root = match known_folders::by_key(folder_key) {
-                    Some(folder) => ctx.target_folder(target, folder),
-                    None => paths::join(&target.profile_path, folder_key),
-                };
-                paths::join(&root, relative)
+                match known_folders::by_key(folder_key) {
+                    Some(folder) => join_under(ctx, item, entry, &ctx.target_folder(target, folder), relative)?,
+                    // An unknown key is a name from the package, not a folder this PC resolved, so it stays under
+                    // the profile.
+                    None => join_under(ctx, item, entry, profile, &paths::join(folder_key, relative))?,
+                }
             }
             PROFILE_FOLDER_KIND => {
                 let (folder_name, relative) = entry_split_first(tail);
-                paths::join(&paths::join(&target.profile_path, folder_name), relative)
+                join_under(ctx, item, entry, profile, &paths::join(folder_name, relative))?
             }
-            PROFILE_ROOT_KIND => paths::join(&target.profile_path, tail),
+            PROFILE_ROOT_KIND => join_under(ctx, item, entry, profile, tail)?,
             _ => return Ok(()),
         };
+        let Some(logical_path) = logical_path else { return Ok(()) };
 
         ctx.status(Some(item), Some(&logical_path));
         if entry.header().kind == EntryKind::Directory {

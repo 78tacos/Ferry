@@ -3,7 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeInformationW,
@@ -27,6 +27,13 @@ pub const ATTR_RECALL_ON_OPEN: u32 = 0x40000;
 pub const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x400000;
 
 const SHARE_ALL: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
+
+/// Child directories of `path`, shared by the file and settings scans. Empty when the path is missing or cannot be
+/// read. Symbolic links and junctions are left out, and so is an entry whose type cannot be read.
+pub fn safe_directories(path: &str) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(path) else { return Vec::new() };
+    entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink())).map(|e| e.path()).collect()
+}
 
 /// Opens a file for reading even while another program has it open for writing or deletion.
 pub fn open_shared_read(path: &Path) -> io::Result<File> {

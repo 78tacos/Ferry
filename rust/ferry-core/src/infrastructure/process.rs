@@ -45,6 +45,63 @@ pub fn system32(exe: &str) -> PathBuf {
     PathBuf::from(root).join("System32").join(exe)
 }
 
+/// True when `value` can sit inside a tool's own double quotes (`name="…"`, `/n"…"`) without breaking out of them
+/// or being read as a new switch.
+pub fn is_safe_quoted_value(value: Option<&str>) -> bool {
+    match value {
+        None | Some("") => true,
+        Some(v) => !v.starts_with('-') && !v.contains(['"', '\r', '\n']),
+    }
+}
+
+/// The command-line text Windows programs parse back into `arguments` (the same quoting .NET's
+/// `ProcessStartInfo.ArgumentList` and Rust's `Command::args` use). Undo stores that text and runs it later with
+/// [`run_raw`].
+pub fn format_arguments<S: AsRef<str>>(arguments: &[S]) -> String {
+    let mut out = String::new();
+    for argument in arguments {
+        let argument = argument.as_ref();
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if !argument.is_empty() && !argument.chars().any(|c| c.is_whitespace() || c == '"') {
+            out.push_str(argument);
+            continue;
+        }
+        out.push('"');
+        let chars: Vec<char> = argument.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            i += 1;
+            if c == '\\' {
+                let mut slashes = 1;
+                while i < chars.len() && chars[i] == '\\' {
+                    i += 1;
+                    slashes += 1;
+                }
+                if i == chars.len() {
+                    out.extend(std::iter::repeat_n('\\', slashes * 2));
+                } else if chars[i] == '"' {
+                    out.extend(std::iter::repeat_n('\\', slashes * 2 + 1));
+                    out.push('"');
+                    i += 1;
+                } else {
+                    out.extend(std::iter::repeat_n('\\', slashes));
+                }
+                continue;
+            }
+            if c == '"' {
+                out.push_str("\\\"");
+                continue;
+            }
+            out.push(c);
+        }
+        out.push('"');
+    }
+    out
+}
+
 /// Runs a program with each argument quoted for it.
 pub fn run(file: impl Into<PathBuf>, args: &[&str], cancel: &CancelToken, timeout: Option<Duration>) -> Result<ProcessResult> {
     run_with(file, args, cancel, timeout, OutputEncoding::Oem)
@@ -244,5 +301,98 @@ pub mod powershell {
     /// Quotes a value as a PowerShell single-quoted string literal.
     pub fn quote(value: &str) -> String {
         format!("'{}'", value.replace('\'', "''"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ported from Ferry 1.0's CommandArgumentTests.
+    #[test]
+    fn quoted_values_reject_breakout_characters() {
+        for (value, safe) in [
+            (Some("Cafe WiFi"), true),
+            (Some("it's fine"), true),
+            (Some("My-Network"), true),
+            (Some("カフェ"), true),
+            (Some(""), true),
+            (None, true),
+            (Some(" -still a name"), true),
+            (Some("a\"b"), false),
+            (Some("a\nb"), false),
+            (Some("a\rb"), false),
+            (Some("a\r\nb"), false),
+            (Some("-flag"), false),
+            (Some("-"), false),
+        ] {
+            assert_eq!(is_safe_quoted_value(value), safe, "{value:?}");
+        }
+    }
+
+    /// Splits a command line the way the Microsoft C runtime does, to check formatted arguments round-trip.
+    fn parse_windows_arguments(line: &str) -> Vec<String> {
+        let chars: Vec<char> = line.chars().collect();
+        let mut args = Vec::new();
+        let mut i = 0;
+        loop {
+            while i < chars.len() && (chars[i] == ' ' || chars[i] == '\t') {
+                i += 1;
+            }
+            if i >= chars.len() {
+                return args;
+            }
+            let mut current = String::new();
+            let mut quoted = false;
+            while i < chars.len() && (quoted || (chars[i] != ' ' && chars[i] != '\t')) {
+                if chars[i] == '\\' {
+                    let mut slashes = 0;
+                    while i < chars.len() && chars[i] == '\\' {
+                        slashes += 1;
+                        i += 1;
+                    }
+                    if i < chars.len() && chars[i] == '"' {
+                        current.extend(std::iter::repeat_n('\\', slashes / 2));
+                        if slashes % 2 == 1 {
+                            current.push('"');
+                            i += 1;
+                        }
+                    } else {
+                        current.extend(std::iter::repeat_n('\\', slashes));
+                    }
+                    continue;
+                }
+                if chars[i] == '"' {
+                    if quoted && i + 1 < chars.len() && chars[i + 1] == '"' {
+                        current.push('"');
+                        i += 2;
+                        continue;
+                    }
+                    quoted = !quoted;
+                    i += 1;
+                    continue;
+                }
+                current.push(chars[i]);
+                i += 1;
+            }
+            args.push(current);
+        }
+    }
+
+    #[test]
+    fn formatted_arguments_parse_back_to_the_same_list() {
+        let cases: Vec<Vec<&str>> = vec![
+            vec!["create", "FerrySvc", "binPath=", r"C:\Program Files\Ferry\svc.exe", "start=", "auto"],
+            vec!["create", "My-Service", "DisplayName=", "Widget \"Pro\""],
+            vec!["delete", "-dash"],
+            vec!["", "a b", r"ends\", r"ends with space\ ", r#"quote\"inside"#, r"C:\dir\\"],
+            vec!["tab\there", "new\nline"],
+        ];
+        for args in cases {
+            let line = format_arguments(&args);
+            assert_eq!(parse_windows_arguments(&line), args, "{line}");
+        }
+        assert_eq!(format_arguments(&["create", "x", "binPath=", "C:\\a b\\s.exe"]), "create x binPath= \"C:\\a b\\s.exe\"");
+        assert_eq!(format_arguments(&["delete", "Ferry Svc"]), "delete \"Ferry Svc\"");
     }
 }

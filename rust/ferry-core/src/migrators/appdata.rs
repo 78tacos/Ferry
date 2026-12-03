@@ -3,11 +3,12 @@
 
 use std::path::Path;
 
-use super::Migrator;
-use super::files::{is_link, measure_all, safe_directories};
+use super::files::measure_all;
+use super::{Migrator, join_under};
 use crate::engine::{CaptureContext, EntryStream, RestoreContext, RestoreFileOptions, ScanContext};
 use crate::error::{CancelToken, Result};
 use crate::infrastructure::exclusions::ExclusionRules;
+use crate::infrastructure::fs_util::safe_directories;
 use crate::infrastructure::known_folders::{self, LOCAL_APP_DATA, ROAMING_APP_DATA};
 use crate::infrastructure::paths;
 use crate::infrastructure::registry::{CaptureFilter, RegKey, RegistryExport};
@@ -175,7 +176,7 @@ pub(crate) fn source_folder(user: &UserProfileInfo, folder: known_folders::Known
 }
 
 fn real_directories(path: &str) -> Vec<String> {
-    safe_directories(path).into_iter().filter(|d| !is_link(d)).map(|d| d.to_string_lossy().into_owned()).collect()
+    safe_directories(path).into_iter().map(|d| d.to_string_lossy().into_owned()).collect()
 }
 
 fn estimate_registry_size(key: &RegKey) -> i64 {
@@ -335,7 +336,9 @@ impl Migrator for AppSettingsMigrator {
         }
 
         let base = if kind == LOCAL_KIND { LOCAL_APP_DATA } else { ROAMING_APP_DATA };
-        let logical_path = paths::join(&ctx.target_folder(target, base), tail);
+        let Some(logical_path) = join_under(ctx, item, entry, &ctx.target_folder(target, base), tail)? else {
+            return Ok(());
+        };
         ctx.status(Some(item), Some(&logical_path));
         if entry.header().kind == EntryKind::Directory {
             ctx.restore_directory(&entry.header().clone(), &logical_path)

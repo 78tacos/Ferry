@@ -9,6 +9,7 @@ pub mod ini;
 pub mod keep_awake;
 pub mod known_folders;
 pub mod log;
+pub mod package_paths;
 pub mod paths;
 pub mod process;
 pub mod registry;

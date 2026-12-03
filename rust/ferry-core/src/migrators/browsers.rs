@@ -8,9 +8,9 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-use super::Migrator;
 use super::appdata::source_folder;
 use super::files::measure_all;
+use super::{Migrator, join_under};
 use crate::engine::{CaptureContext, EntryStream, RestoreContext, RestoreFileOptions, ScanContext};
 use crate::error::{CancelToken, Result};
 use crate::infrastructure::exclusions::ExclusionRules;
@@ -452,9 +452,12 @@ fn restore_path(
     ctx: &RestoreContext,
     item: &InventoryItem,
     entry: &mut EntryStream,
-    path: &str,
+    root: &str,
+    relative: &str,
     cancel: &CancelToken,
 ) -> Result<()> {
+    let Some(path) = join_under(ctx, item, entry, root, relative)? else { return Ok(()) };
+    let path = path.as_str();
     ctx.status(Some(item), Some(path));
     if entry.header().kind == EntryKind::Directory {
         return ctx.restore_directory(&entry.header().clone(), path);
@@ -674,8 +677,8 @@ impl Migrator for BrowsersMigrator {
                     return Ok(());
                 }
                 let (_, relative) = entry_split_first(&rest);
-                let profile_dir = paths::join(&paths::join(&firefox_target_root(ctx, target), "Profiles"), &target_dir);
-                restore_path(ctx, item, entry, &paths::join(&profile_dir, relative), cancel)
+                let profiles = paths::join(&firefox_target_root(ctx, target), "Profiles");
+                restore_path(ctx, item, entry, &profiles, &paths::join(&target_dir, relative), cancel)
             }
             THUNDERBIRD_KEY => {
                 let Some(relative) =
@@ -684,7 +687,7 @@ impl Migrator for BrowsersMigrator {
                     return Ok(());
                 };
                 let root = paths::join(&ctx.target_folder(target, ROAMING_APP_DATA), "Thunderbird");
-                restore_path(ctx, item, entry, &paths::join(&root, &relative), cancel)
+                restore_path(ctx, item, entry, &root, &relative, cancel)
             }
             _ => {
                 let Some(browser) = browser_by_key(key) else { return Ok(()) };
@@ -698,12 +701,8 @@ impl Migrator for BrowsersMigrator {
                     let bytes = entry.read_all_bytes()?;
                     return self.merge_local_state(ctx, item, &bytes, &user_data, browser, &target_dir);
                 }
-                let path = if browser.single_profile {
-                    paths::join(&user_data, &relative)
-                } else {
-                    paths::join(&paths::join(&user_data, &target_dir), &relative)
-                };
-                restore_path(ctx, item, entry, &path, cancel)
+                let relative = if browser.single_profile { relative } else { paths::join(&target_dir, &relative) };
+                restore_path(ctx, item, entry, &user_data, &relative, cancel)
             }
         }
     }

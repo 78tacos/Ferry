@@ -6,8 +6,8 @@ use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::Migrator;
 use super::appdata::source_folder;
+use super::{Migrator, join_under};
 use crate::engine::{CaptureContext, EntryStream, FileOutcome, RestoreContext, RestoreFileOptions, ScanContext};
 use crate::error::{CancelToken, Result};
 use crate::infrastructure::exclusions::wildcard_match;
@@ -331,7 +331,8 @@ impl Migrator for OfficeMigrator {
         }
 
         let Some(set) = part.parse::<usize>().ok().and_then(|i| group.files.get(i)) else { return Ok(()) };
-        let path = paths::join(&paths::join(&ctx.target_folder(target, set.base), set.relative_dir), relative);
+        let root = paths::join(&ctx.target_folder(target, set.base), set.relative_dir);
+        let Some(path) = join_under(ctx, item, entry, &root, relative)? else { return Ok(()) };
         ctx.status(Some(item), Some(&path));
         let options = RestoreFileOptions {
             remap: Some(ctx.remapper_for(item)),

@@ -6,11 +6,11 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use super::Migrator;
-use super::files::{measure_all, safe_directories};
+use super::{Migrator, join_under};
+use super::files::measure_all;
 use crate::engine::{CaptureContext, EntryStream, RestoreContext, RestoreFileOptions, ScanContext};
 use crate::error::{CancelToken, Result};
-use crate::infrastructure::fs_util::{ATTR_HIDDEN, ATTR_REPARSE_POINT, ATTR_SYSTEM};
+use crate::infrastructure::fs_util::{ATTR_HIDDEN, ATTR_REPARSE_POINT, ATTR_SYSTEM, safe_directories};
 use crate::infrastructure::known_folders::expand_environment;
 use crate::infrastructure::paths;
 use crate::model::{DriveSummary, InventoryItem, MigrationCategory};
@@ -219,7 +219,9 @@ impl Migrator for FoldersMigrator {
     fn restore_entry(&self, ctx: &RestoreContext, item: &InventoryItem, entry: &mut EntryStream, cancel: &CancelToken) -> Result<()> {
         let prefix = self.entry(&[key_of(item)]);
         let Some(relative) = entry_after(entry.name(), &prefix).map(str::to_string) else { return Ok(()) };
-        let logical_path = paths::join(&target_root(ctx, item), &relative);
+        let Some(logical_path) = join_under(ctx, item, entry, &target_root(ctx, item), &relative)? else {
+            return Ok(());
+        };
         ctx.status(Some(item), Some(&logical_path));
         if entry.header().kind == EntryKind::Directory {
             ctx.restore_directory(&entry.header().clone(), &logical_path)
