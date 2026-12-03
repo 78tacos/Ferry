@@ -8,8 +8,8 @@ use super::*;
 use crate::error::CancelToken;
 use crate::infrastructure::exclusions::ExclusionRules;
 use crate::infrastructure::registry::{
-    HiveCache, KIND_BINARY, KIND_DWORD, KIND_EXPAND_STRING, KIND_STRING, RegKey, RegKeyData, RegValueData, RegistryExport,
-    RegistryRoot, UserHive,
+    HiveCache, KIND_BINARY, KIND_DWORD, KIND_EXPAND_STRING, KIND_STRING, RegKey, RegKeyData, RegValueData,
+    RegistryExport, RegistryRoot, UserHive,
 };
 use crate::infrastructure::remap::PathRemapper;
 use crate::infrastructure::{elevation, known_folders, paths, registry, user_profiles};
@@ -55,7 +55,10 @@ impl Fixture {
         test_support::init();
         Fixture {
             folder: test_support::new_folder("restore").to_string_lossy().into_owned(),
-            inventory: Inventory { machine: MachineInfo { computer_name: "OLDPC".into(), ..Default::default() }, ..Default::default() },
+            inventory: Inventory {
+                machine: MachineInfo { computer_name: "OLDPC".into(), ..Default::default() },
+                ..Default::default()
+            },
             selection: Selection::default(),
             options: RestoreOptions { conflicts: policy, dry_run, ..Default::default() },
         }
@@ -83,7 +86,13 @@ impl Fixture {
     }
 }
 
-fn restore(ctx: &RestoreContext, content: &str, modified: Timestamp, target: &str, options: &RestoreFileOptions) -> FileOutcome {
+fn restore(
+    ctx: &RestoreContext,
+    content: &str,
+    modified: Timestamp,
+    target: &str,
+    options: &RestoreFileOptions,
+) -> FileOutcome {
     let mut reader = package_with(content, modified);
     let entry = reader.next_entry().unwrap().unwrap();
     let mut stream = EntryStream::new(entry, &mut reader);
@@ -163,7 +172,11 @@ fn conflict_policies_decide_who_wins() {
         let existing = f.existing(&format!("c-{policy}-{incoming}.txt"), "current", mid);
         let journal = NullJournal;
         let ctx = f.context(&journal);
-        assert_eq!(restore(&ctx, "incoming", time(incoming), &existing, &Default::default()), expected, "{policy} {incoming}");
+        assert_eq!(
+            restore(&ctx, "incoming", time(incoming), &existing, &Default::default()),
+            expected,
+            "{policy} {incoming}"
+        );
         assert_eq!(fs::read_to_string(&existing).unwrap(), winner);
     }
 }
@@ -196,7 +209,11 @@ fn text_settings_get_the_new_users_paths() {
     let ctx = f.context(&journal);
     let mut remap = PathRemapper::new();
     remap.add(r"C:\Users\old", r"C:\Users\new");
-    let options = RestoreFileOptions { remap: Some(std::sync::Arc::new(remap.prepared())), remap_text: true, ..Default::default() };
+    let options = RestoreFileOptions {
+        remap: Some(std::sync::Arc::new(remap.prepared())),
+        remap_text: true,
+        ..Default::default()
+    };
     let target = paths::join(&f.folder, "config.json");
     restore(&ctx, r#"{"downloads":"C:\\Users\\old\\Downloads"}"#, time(2023), &target, &options);
     assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"downloads":"C:\\Users\\new\\Downloads"}"#);
@@ -243,7 +260,10 @@ fn registry_changes_are_undone_exactly() {
                     RegValueData { n: Some(42), ..value("Count", KIND_DWORD) },
                 ],
             },
-            RegKeyData { path: "Sub".into(), values: vec![RegValueData { b: Some("AQID".into()), ..value("Flag", KIND_BINARY) }] },
+            RegKeyData {
+                path: "Sub".into(),
+                values: vec![RegValueData { b: Some("AQID".into()), ..value("Flag", KIND_BINARY) }],
+            },
         ],
         ..Default::default()
     };
@@ -280,25 +300,43 @@ fn registry_changes_are_undone_exactly() {
     let _ = RegKey::hkcu().delete_tree(&format!(r"Software\FerrySandbox\{name}"));
 }
 
-/// Captures a fake old user's profile with the real files migrator and restores it, sandboxed, onto the account
-/// running the tests: files must land in that account's own known folders (wherever Windows has them).
-#[test]
-fn files_land_in_the_new_users_own_folders() {
-    test_support::init();
-    let old_profile = test_support::new_folder("oldprofile");
-    let p = |rel: &str| old_profile.join(rel);
-    fs::create_dir_all(p(r"Documents\Taxes")).unwrap();
-    fs::create_dir_all(p(r"Documents\Empty folder")).unwrap();
-    fs::create_dir_all(p("Desktop")).unwrap();
-    fs::create_dir_all(p(".ssh")).unwrap();
-    fs::write(p(r"Documents\Taxes\2025.txt"), "refund").unwrap();
-    fs::write(p(r"Documents\desktop.ini"), "[.ShellClassInfo]").unwrap();
-    fs::write(p(r"Documents\~$lock.docx"), "junk").unwrap();
-    fs::write(p(r"Desktop\note.txt"), "hello").unwrap();
-    fs::write(p(r".ssh\config"), "Host *").unwrap();
-    fs::write(p(".gitconfig"), "[user]").unwrap();
+const OLD_SID: &str = "S-1-5-21-1111111111-2222222222-3333333333-1001";
 
-    const OLD_SID: &str = "S-1-5-21-1111111111-2222222222-3333333333-1001";
+/// The result of capturing a fake old user's profile and restoring it, sandboxed, onto the account running the
+/// tests.
+struct RoundTrip {
+    inventory: Inventory,
+    report: crate::model::MigrationReport,
+    sandbox: String,
+    me: UserProfileInfo,
+    hive: UserHive,
+}
+
+impl RoundTrip {
+    /// Where a path on the new PC ended up inside the sandbox.
+    fn sandboxed(&self, path: &str) -> String {
+        paths::join(&paths::join(&self.sandbox, &path[..1]), &path[3..])
+    }
+
+    /// The test account's own known folder, plus `relative`, inside the sandbox.
+    fn in_folder(&self, folder: known_folders::KnownFolder, relative: &str) -> String {
+        let root = known_folders::resolve(folder, &self.me.profile_path, Some(&self.hive.root));
+        self.sandboxed(&paths::join(&root, relative))
+    }
+
+    fn read(&self, folder: known_folders::KnownFolder, relative: &str) -> String {
+        let path = self.in_folder(folder, relative);
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    fn exists(&self, folder: known_folders::KnownFolder, relative: &str) -> bool {
+        Path::new(&self.in_folder(folder, relative)).exists()
+    }
+}
+
+/// Scans a fake old user whose profile is `old_profile` with `migrators`, captures everything into a package file
+/// and restores it, sandboxed, onto the account running the tests.
+fn round_trip(old_profile: &Path, migrators: impl Fn() -> Vec<Box<dyn Migrator>>) -> RoundTrip {
     let profile_text = old_profile.to_string_lossy().into_owned();
     let mut old_user = UserProfileInfo {
         sid: OLD_SID.into(),
@@ -320,13 +358,12 @@ fn files_land_in_the_new_users_own_folders() {
         ExclusionRules::built_in(),
         |_| {},
     );
-    UserFilesMigrator.scan(&scan, &CancelToken::new()).unwrap();
+    for migrator in migrators() {
+        migrator.scan(&scan, &CancelToken::new()).unwrap();
+    }
     let inventory = Inventory { machine, users: vec![old_user], items: scan.items(), ..Default::default() };
-    assert!(inventory.items.iter().any(|i| i.name == "Documents" && i.file_count == 1), "{:#?}", inventory.items);
-    assert!(inventory.items.iter().any(|i| i.name == ".ssh"));
-    assert!(inventory.items.iter().any(|i| i.name == "Files in the user folder"));
 
-    let engine = MigrationEngine::new(vec![Box::new(UserFilesMigrator)]);
+    let engine = MigrationEngine::new(migrators());
     // Capture into a file so the bytes can be read back.
     let package_path = test_support::new_folder("package").join("test.ferry");
     let mut writer_file = PackageWriter::create(
@@ -352,25 +389,149 @@ fn files_land_in_the_new_users_own_folders() {
     let sandbox = test_support::new_folder("sandbox").to_string_lossy().into_owned();
     let mut reader = PackageReader::open_file(&package_path, None).unwrap();
     let (manifest, _) = reader.read_manifest().unwrap();
-    let mut options = RestoreOptions { sandbox_root: Some(sandbox.clone()), create_restore_point: false, ..Default::default() };
+    let mut options =
+        RestoreOptions { sandbox_root: Some(sandbox.clone()), create_restore_point: false, ..Default::default() };
     options.user_map.insert(OLD_SID, me.sid.as_str());
-    let report =
-        engine.restore(&mut reader, &manifest, &Selection::all(&manifest), &options, None, &CancelToken::new()).unwrap();
+    let report = engine
+        .restore(&mut reader, &manifest, &Selection::all(&manifest), &options, None, &CancelToken::new())
+        .unwrap();
     assert!(report.fatal_error.is_none(), "{:?}", report.fatal_error);
     assert!(!report.items.iter().any(|i| i.status == ItemStatus::Failed), "{:#?}", report.items);
-
-    let sandboxed = |path: &str| paths::join(&paths::join(&sandbox, &path[..1]), &path[3..]);
     let hive = UserHive::open_user(&me, false).unwrap();
-    let my_documents = known_folders::resolve(known_folders::DOCUMENTS, &me.profile_path, Some(&hive.root));
-    let my_desktop = known_folders::resolve(known_folders::DESKTOP, &me.profile_path, Some(&hive.root));
-    let read = |path: String| fs::read_to_string(sandboxed(&path)).unwrap();
+    RoundTrip { inventory, report, sandbox, me, hive }
+}
 
-    assert_eq!(read(paths::join(&my_documents, r"Taxes\2025.txt")), "refund");
-    assert!(Path::new(&sandboxed(&paths::join(&my_documents, "Empty folder"))).is_dir());
-    assert!(!Path::new(&sandboxed(&paths::join(&my_documents, "desktop.ini"))).exists());
-    assert!(!Path::new(&sandboxed(&paths::join(&my_documents, "~$lock.docx"))).exists());
-    assert_eq!(read(paths::join(&my_desktop, "note.txt")), "hello");
-    assert_eq!(read(paths::join(&me.profile_path, r".ssh\config")), "Host *");
-    assert_eq!(read(paths::join(&me.profile_path, ".gitconfig")), "[user]");
-    assert!(report.undo_id.is_some());
+/// Captures a fake old user's profile with the real files migrator and restores it, sandboxed, onto the account
+/// running the tests: files must land in that account's own known folders (wherever Windows has them).
+#[test]
+fn files_land_in_the_new_users_own_folders() {
+    test_support::init();
+    let old_profile = test_support::new_folder("oldprofile");
+    let p = |rel: &str| old_profile.join(rel);
+    fs::create_dir_all(p(r"Documents\Taxes")).unwrap();
+    fs::create_dir_all(p(r"Documents\Empty folder")).unwrap();
+    fs::create_dir_all(p("Desktop")).unwrap();
+    fs::create_dir_all(p(".ssh")).unwrap();
+    fs::write(p(r"Documents\Taxes\2025.txt"), "refund").unwrap();
+    fs::write(p(r"Documents\desktop.ini"), "[.ShellClassInfo]").unwrap();
+    fs::write(p(r"Documents\~$lock.docx"), "junk").unwrap();
+    fs::write(p(r"Desktop\note.txt"), "hello").unwrap();
+    fs::write(p(r".ssh\config"), "Host *").unwrap();
+    fs::write(p(".gitconfig"), "[user]").unwrap();
+
+    let rt = round_trip(&old_profile, || vec![Box::new(UserFilesMigrator)]);
+    let items = &rt.inventory.items;
+    assert!(items.iter().any(|i| i.name == "Documents" && i.file_count == 1), "{items:#?}");
+    assert!(items.iter().any(|i| i.name == ".ssh"));
+    assert!(items.iter().any(|i| i.name == "Files in the user folder"));
+
+    use known_folders::{DESKTOP, DOCUMENTS};
+    assert_eq!(rt.read(DOCUMENTS, r"Taxes\2025.txt"), "refund");
+    assert!(Path::new(&rt.in_folder(DOCUMENTS, "Empty folder")).is_dir());
+    assert!(!rt.exists(DOCUMENTS, "desktop.ini"));
+    assert!(!rt.exists(DOCUMENTS, "~$lock.docx"));
+    assert_eq!(rt.read(DESKTOP, "note.txt"), "hello");
+    let in_profile = |rel: &str| fs::read_to_string(rt.sandboxed(&paths::join(&rt.me.profile_path, rel))).unwrap();
+    assert_eq!(in_profile(r".ssh\config"), "Host *");
+    assert_eq!(in_profile(".gitconfig"), "[user]");
+    assert!(rt.report.undo_id.is_some());
+}
+
+/// Browser profiles, Office files and app settings from a fake old user: secrets and caches stay behind, the
+/// browsers' profile lists are rebuilt for the new PC, and paths in settings files point at the new profile.
+#[test]
+fn browsers_office_and_app_settings_round_trip() {
+    use crate::migrators::{appdata::AppSettingsMigrator, browsers::BrowsersMigrator, office::OfficeMigrator};
+    use known_folders::{LOCAL_APP_DATA as LOCAL, ROAMING_APP_DATA as ROAMING};
+
+    test_support::init();
+    let old_profile = test_support::new_folder("oldprofile");
+    let old_text = old_profile.to_string_lossy().into_owned();
+    let put = |rel: &str, content: &str| {
+        let path = old_profile.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    };
+    let chrome = r"AppData\Local\Google\Chrome\User Data";
+    put(
+        &format!(r"{chrome}\Local State"),
+        r#"{"os_crypt":{"encrypted_key":"secret"},"browser":{"enabled_labs_experiments":[]},
+            "profile":{"info_cache":{"Default":{"name":"Personal"},"Profile 3":{"name":"Work","user_name":"w@example.com"}}}}"#,
+    );
+    put(&format!(r"{chrome}\Default\Bookmarks"), "{}");
+    put(&format!(r"{chrome}\Default\Login Data"), "passwords");
+    put(&format!(r"{chrome}\Default\Cache\Cache_Data\f_000001"), "cache");
+    put(&format!(r"{chrome}\Profile 3\Bookmarks"), r#"{"work":true}"#);
+    let firefox = r"AppData\Roaming\Mozilla\Firefox";
+    put(
+        &format!(r"{firefox}\profiles.ini"),
+        "[Install308046B0AF4A39CB]\r\nDefault=Profiles/abcd.default-release\r\nLocked=1\r\n\r\n\
+         [Profile0]\r\nName=default-release\r\nIsRelative=1\r\nPath=Profiles/abcd.default-release\r\nDefault=1\r\n\r\n\
+         [General]\r\nStartWithLastProfile=1\r\nVersion=2\r\n",
+    );
+    put(&format!(r"{firefox}\Profiles\abcd.default-release\prefs.js"), "user_pref(\"a\", 1);");
+    put(&format!(r"{firefox}\Profiles\abcd.default-release\cache2\entries\x"), "cache");
+    put(r"AppData\Roaming\Microsoft\Signatures\Work.htm", "<p>Regards</p>");
+    put(r"AppData\Local\Microsoft\Outlook\Archive.pst", "pst");
+    put(r"AppData\Local\Microsoft\Outlook\~$Archive.pst", "lock");
+    put(
+        r"AppData\Roaming\SomeEditor\settings.json",
+        &format!(r#"{{"lastFolder":"{}\\Documents"}}"#, old_text.replace('\\', "\\\\")),
+    );
+    put(r"AppData\Roaming\SomeEditor\logs\today.log", "log");
+    put(r"AppData\Local\SomeTool\state.dat", "local");
+
+    let rt = round_trip(&old_profile, || {
+        vec![Box::new(BrowsersMigrator), Box::new(OfficeMigrator), Box::new(AppSettingsMigrator)]
+    });
+
+    // Scan: names, and what is ticked.
+    let item = |name: &str| {
+        rt.inventory
+            .items
+            .iter()
+            .find(|i| i.name == name)
+            .unwrap_or_else(|| panic!("{name}: {:#?}", rt.inventory.items))
+    };
+    assert_eq!(item("Google Chrome — Work (w@example.com)").prop("profile"), Some("Profile 3"));
+    assert_eq!(item("Google Chrome — Personal").file_count, 1);
+    assert_eq!(item("Firefox — default-release").file_count, 1);
+    assert!(item("Outlook data files (.pst)").description.as_deref().unwrap().contains("Archive.pst"));
+    assert_eq!(item("Outlook data files (.pst)").file_count, 1);
+    assert!(item("SomeEditor (app data)").selected_by_default);
+    assert_eq!(item("SomeEditor (app data)").file_count, 1);
+    assert!(!item("SomeTool (local app data)").selected_by_default);
+
+    // Chrome: profiles in place, secrets and caches left behind, profile list rebuilt without the old key.
+    assert_eq!(rt.read(LOCAL, r"Google\Chrome\User Data\Default\Bookmarks"), "{}");
+    assert_eq!(rt.read(LOCAL, r"Google\Chrome\User Data\Profile 3\Bookmarks"), r#"{"work":true}"#);
+    assert!(!rt.exists(LOCAL, r"Google\Chrome\User Data\Default\Login Data"));
+    assert!(!rt.exists(LOCAL, r"Google\Chrome\User Data\Default\Cache"));
+    let local_state: serde_json::Value =
+        serde_json::from_str(&rt.read(LOCAL, r"Google\Chrome\User Data\Local State")).unwrap();
+    assert!(local_state.get("os_crypt").is_none(), "{local_state}");
+    assert!(local_state.get("browser").is_some());
+    let cache = local_state.pointer("/profile/info_cache").and_then(|c| c.as_object()).unwrap();
+    assert_eq!(cache.keys().collect::<Vec<_>>(), ["Default", "Profile 3"]);
+    assert_eq!(cache["Profile 3"]["name"], "Work");
+
+    // Firefox: profile in place, registered as the default, and the install pinned to it.
+    assert_eq!(rt.read(ROAMING, r"Mozilla\Firefox\Profiles\abcd.default-release\prefs.js"), "user_pref(\"a\", 1);");
+    assert!(!rt.exists(ROAMING, r"Mozilla\Firefox\Profiles\abcd.default-release\cache2"));
+    let ini = crate::infrastructure::ini::IniFile::parse(&rt.read(ROAMING, r"Mozilla\Firefox\profiles.ini"));
+    assert_eq!(ini.get("Profile0", "Path"), Some("Profiles/abcd.default-release"));
+    assert_eq!(ini.get("Profile0", "Default"), Some("1"));
+    assert_eq!(ini.get("Install308046B0AF4A39CB", "Default"), Some("Profiles/abcd.default-release"));
+
+    // Office: signatures, and the data file with a manual step to open it.
+    assert_eq!(rt.read(ROAMING, r"Microsoft\Signatures\Work.htm"), "<p>Regards</p>");
+    assert_eq!(rt.read(LOCAL, r"Microsoft\Outlook\Archive.pst"), "pst");
+    assert!(!rt.exists(LOCAL, r"Microsoft\Outlook\~$Archive.pst"));
+    assert!(rt.report.manual_steps.iter().any(|s| s.contains("Archive.pst")), "{:#?}", rt.report.manual_steps);
+
+    // App settings: paths point at the new profile; logs stay behind.
+    let settings = rt.read(ROAMING, r"SomeEditor\settings.json");
+    assert!(settings.contains(&rt.me.profile_path.replace('\\', "\\\\")), "{settings}");
+    assert!(!rt.exists(ROAMING, r"SomeEditor\logs"));
+    assert_eq!(rt.read(LOCAL, r"SomeTool\state.dat"), "local");
 }

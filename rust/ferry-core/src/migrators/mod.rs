@@ -1,7 +1,10 @@
 //! Each kind of thing Ferry can move (files, Wi-Fi networks, printers…) is a migrator.
 
+pub mod appdata;
+pub mod browsers;
 pub mod files;
 pub mod folders;
+pub mod office;
 
 use crate::engine::{CaptureContext, EntryStream, RestoreContext, ScanContext};
 use crate::error::{CancelToken, Result};
@@ -22,7 +25,13 @@ pub trait Migrator: Send + Sync {
     fn capture(&self, ctx: &mut CaptureContext, items: &[InventoryItem], cancel: &CancelToken) -> Result<()>;
 
     /// Called for each entry of a selected item, in package order, as it arrives.
-    fn restore_entry(&self, ctx: &RestoreContext, item: &InventoryItem, entry: &mut EntryStream, cancel: &CancelToken) -> Result<()>;
+    fn restore_entry(
+        &self,
+        ctx: &RestoreContext,
+        item: &InventoryItem,
+        entry: &mut EntryStream,
+        cancel: &CancelToken,
+    ) -> Result<()>;
 
     /// Called once after the whole package has been read, for work that needs everything (or runs long, like
     /// installs).
@@ -53,5 +62,11 @@ pub trait Migrator: Send + Sync {
 
 /// Every migrator Ferry ships with. Order of restore is by [`Migrator::order`], not by this list.
 pub fn create_all() -> Vec<Box<dyn Migrator>> {
-    vec![Box::new(files::UserFilesMigrator), Box::new(folders::FoldersMigrator::default())]
+    vec![
+        Box::new(browsers::BrowsersMigrator),
+        Box::new(office::OfficeMigrator),
+        Box::new(appdata::AppSettingsMigrator),
+        Box::new(files::UserFilesMigrator),
+        Box::new(folders::FoldersMigrator::default()),
+    ]
 }

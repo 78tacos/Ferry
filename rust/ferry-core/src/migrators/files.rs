@@ -109,12 +109,18 @@ fn root_files(profile_path: &str, rules: &ExclusionRules) -> Vec<RootFile> {
 
 pub(crate) fn safe_directories(path: &str) -> Vec<PathBuf> {
     fs::read_dir(path)
-        .map(|entries| entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink())).map(|e| e.path()).collect())
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink()))
+                .map(|e| e.path())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 /// Symbolic links and junctions (unreadable counts as a link: skip it).
-fn is_link(dir: &Path) -> bool {
+pub(crate) fn is_link(dir: &Path) -> bool {
     fs::symlink_metadata(dir).map(|m| m.file_type().is_symlink()).unwrap_or(true)
 }
 
@@ -215,8 +221,10 @@ impl Migrator for UserFilesMigrator {
                 item.set_prop("folder", name.as_str());
                 if contains_ci(CACHE_PROFILE_FOLDERS, &name) {
                     item.selected_by_default = false;
-                    item.warnings
-                        .push("Looks like a download cache for developer tools; it is rebuilt automatically when needed.".into());
+                    item.warnings.push(
+                        "Looks like a download cache for developer tools; it is rebuilt automatically when needed."
+                            .into(),
+                    );
                 }
                 jobs.push((item, dir_text, ctx.exclusions.clone()));
             }
@@ -280,7 +288,13 @@ impl Migrator for UserFilesMigrator {
         Ok(())
     }
 
-    fn restore_entry(&self, ctx: &RestoreContext, item: &InventoryItem, entry: &mut EntryStream, cancel: &CancelToken) -> Result<()> {
+    fn restore_entry(
+        &self,
+        ctx: &RestoreContext,
+        item: &InventoryItem,
+        entry: &mut EntryStream,
+        cancel: &CancelToken,
+    ) -> Result<()> {
         let Some(target) = ctx.try_get_target_user(item) else { return Ok(()) };
 
         // files/<sid>/<kind>/<key>/<relative>  or  files/<sid>/r/<file>
@@ -308,7 +322,8 @@ impl Migrator for UserFilesMigrator {
         if entry.header().kind == EntryKind::Directory {
             ctx.restore_directory(&entry.header().clone(), &logical_path)
         } else {
-            let options = RestoreFileOptions { remap: Some(ctx.remapper_for(item)), background: true, ..Default::default() };
+            let options =
+                RestoreFileOptions { remap: Some(ctx.remapper_for(item)), background: true, ..Default::default() };
             ctx.restore_file(entry, item, &logical_path, &options, cancel).map(|_| ())
         }
     }
