@@ -1,9 +1,9 @@
 //! Ferry's engine: finds what can move on the old PC, packs it into a .ferry stream (a file or a network
 //! transfer), and applies it on the new PC with every change journaled for undo.
 
+pub mod engine;
 pub mod error;
 pub mod infrastructure;
-pub mod engine;
 pub mod json;
 pub mod migrators;
 pub mod model;

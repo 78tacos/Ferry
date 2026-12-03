@@ -144,7 +144,9 @@ pub fn install(id: &str, source: Option<&str>, cancel: &CancelToken) -> Result<I
     let scope_arg = if elevation::is_administrator() { " --scope machine" } else { "" };
     let timeout = Duration::from_secs(45 * 60);
     let mut result = run(
-        &format!("install --id \"{id}\" --exact{source_arg} --silent{scope_arg} --accept-package-agreements {COMMON_ARGS}"),
+        &format!(
+            "install --id \"{id}\" --exact{source_arg} --silent{scope_arg} --accept-package-agreements {COMMON_ARGS}"
+        ),
         cancel,
         timeout,
     )?;
@@ -207,8 +209,7 @@ fn looks_already_installed(result: &ProcessResult) -> bool {
 fn last_meaningful_line(text: &str) -> Option<String> {
     text.split('\n')
         .map(|l| clean_line(l).trim().to_string())
-        .filter(|l| l.chars().count() > 3 && !l.chars().all(|c| matches!(c, '█' | '▒' | ' ' | '-' | '\\' | '|' | '/')))
-        .last()
+        .rfind(|l| l.chars().count() > 3 && !l.chars().all(|c| matches!(c, '█' | '▒' | ' ' | '-' | '\\' | '|' | '/')))
 }
 
 /// Drops the line ending, then any progress-spinner frames winget overwrote with carriage returns.
@@ -323,7 +324,9 @@ pub(crate) mod tests {
     #[test]
     fn cleans_spinner_frames() {
         assert_eq!(clean_line("  - \r  \\ \rDone\r"), "Done");
-        assert_eq!(last_meaningful_line("Installing\n██████▒▒▒\n  -  \nInstaller failed with exit code 1603\n"),
-            Some("Installer failed with exit code 1603".into()));
+        assert_eq!(
+            last_meaningful_line("Installing\n██████▒▒▒\n  -  \nInstaller failed with exit code 1603\n"),
+            Some("Installer failed with exit code 1603".into())
+        );
     }
 }

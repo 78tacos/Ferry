@@ -22,6 +22,8 @@ pub struct FileMeta {
     pub length: i64,
 }
 
+// One per package being written, so the size of the encrypting variant doesn't matter.
+#[allow(clippy::large_enum_variant)]
 enum Body<W: Write> {
     Plain(BufWriter<W>),
     Encrypted(AeadWriter<W>),

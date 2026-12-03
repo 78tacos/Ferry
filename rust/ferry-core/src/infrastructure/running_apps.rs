@@ -63,7 +63,8 @@ pub fn is_running(process_name: &str) -> bool {
 /// Friendly names of the given (or all known) programs that are running now.
 pub fn running(process_names_to_check: Option<&[&str]>) -> Vec<String> {
     let all = process_names();
-    let wanted: Vec<&str> = process_names_to_check.map(|p| p.to_vec()).unwrap_or_else(|| KNOWN.iter().map(|(p, _)| *p).collect());
+    let wanted: Vec<&str> =
+        process_names_to_check.map(|p| p.to_vec()).unwrap_or_else(|| KNOWN.iter().map(|(p, _)| *p).collect());
     let mut out: Vec<String> = Vec::new();
     for p in wanted {
         if all.iter().any(|n| n.eq_ignore_ascii_case(p)) {
@@ -89,7 +90,12 @@ pub fn close(process_name: &str, cancel: &CancelToken) -> Result<()> {
         std::thread::sleep(Duration::from_millis(250));
     }
     if is_running(process_name) {
-        let r = process::run(process::system32("taskkill.exe"), &["/F", "/T", "/IM", &image], cancel, Some(Duration::from_secs(30)))?;
+        let r = process::run(
+            process::system32("taskkill.exe"),
+            &["/F", "/T", "/IM", &image],
+            cancel,
+            Some(Duration::from_secs(30)),
+        )?;
         if !r.succeeded() {
             log::debug(format!("Could not end {process_name}: {}", r.combined_output().trim()));
         }

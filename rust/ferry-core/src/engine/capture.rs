@@ -9,14 +9,17 @@ use super::{Reporter, ResultSet};
 use crate::error::{CancelToken, Error, Result, io_message, is_lock_error};
 use crate::infrastructure::exclusions::ExclusionRules;
 use crate::infrastructure::fs_util::open_shared_read;
+use crate::infrastructure::registry::HiveCache;
 use crate::infrastructure::registry::{self, CaptureFilter, RegKey, UserHive};
 use crate::infrastructure::shadow_copy::ShadowCopyManager;
 use crate::infrastructure::walker::{WalkEntry, Walker};
+
+/// A file being read ahead of the writer: its walk entry, entry name, and where its bytes arrive.
+type Prefetched = (WalkEntry, String, Receiver<Option<Vec<u8>>>);
 use crate::infrastructure::{format, log};
 use crate::json::CiMap;
 use crate::model::{CaptureOptions, Inventory, InventoryItem, Selection, UserProfileInfo};
 use crate::packaging::{FileMeta, PackageWriter};
-use crate::infrastructure::registry::HiveCache;
 
 /// Small files are read this many at a time ahead of the writer.
 const READ_AHEAD: usize = 16;
@@ -77,11 +80,15 @@ impl<'a> CaptureContext<'a> {
 
     /// Opens a file for reading even if another program has it open. Falls back to a shadow copy for files that
     /// are locked. Returns None (with the failure recorded) when the file can't be read at all.
-    pub fn open_source(&self, item: &InventoryItem, path: &Path, prefer_shadow: bool, cancel: &CancelToken) -> Result<Option<File>> {
-        if prefer_shadow {
-            if let Some(f) = self.open_from_shadow(path, cancel)? {
-                return Ok(Some(f));
-            }
+    pub fn open_source(
+        &self,
+        item: &InventoryItem,
+        path: &Path,
+        prefer_shadow: bool,
+        cancel: &CancelToken,
+    ) -> Result<Option<File>> {
+        if prefer_shadow && let Some(f) = self.open_from_shadow(path, cancel)? {
+            return Ok(Some(f));
         }
         let shown = path.to_string_lossy();
         match open_shared_read(path) {
@@ -90,7 +97,11 @@ impl<'a> CaptureContext<'a> {
                 if let Some(f) = self.open_from_shadow(path, cancel)? {
                     return Ok(Some(f));
                 }
-                self.results.file_failed(item, &shown, "it is in use by another program. Close the program and try again.");
+                self.results.file_failed(
+                    item,
+                    &shown,
+                    "it is in use by another program. Close the program and try again.",
+                );
                 Ok(None)
             }
             // Deleted since the scan.
@@ -141,7 +152,8 @@ impl<'a> CaptureContext<'a> {
         };
         let shown = path.to_string_lossy();
         let Some(mut retry) = self.open_from_shadow(path, cancel)? else {
-            let reason = if is_lock_error(&error) { "it is in use by another program.".to_string() } else { io_message(&error) };
+            let reason =
+                if is_lock_error(&error) { "it is in use by another program.".to_string() } else { io_message(&error) };
             self.results.file_failed(item, &shown, &reason);
             return Ok(false);
         };
@@ -192,7 +204,7 @@ impl<'a> CaptureContext<'a> {
             }
 
             let mut walker = Walker::new(root, Some(rules), max);
-            let mut ahead: VecDeque<(WalkEntry, String, Receiver<Option<Vec<u8>>>)> = VecDeque::new();
+            let mut ahead: VecDeque<Prefetched> = VecDeque::new();
             for entry in walker.by_ref() {
                 cancel.check()?;
                 let name = format!("{entry_prefix}/{}", entry.relative_path);

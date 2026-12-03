@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::file_restorer::FileRestorer;
-use super::{CaptureContext, EntryStream, ProgressSink, Reporter, RestoreContext, ResultSet, ScanContext, effective_size};
+use super::{
+    CaptureContext, EntryStream, ProgressSink, Reporter, RestoreContext, ResultSet, ScanContext, effective_size,
+};
 use crate::error::{CancelToken, Error, Result};
 use crate::infrastructure::exclusions::ExclusionRules;
 use crate::infrastructure::process::powershell;
@@ -15,7 +17,9 @@ use crate::model::{
     CaptureOptions, Inventory, InventoryItem, ItemStatus, MigrationCategory, MigrationProgress, MigrationReport,
     OperationKind, RestoreOptions, ScanOptions, Selection, UserProfileInfo,
 };
-use crate::packaging::{CAPTURE_INFO_ENTRY, CaptureInfo, MANIFEST_ENTRY, PackageReader, PackageWriter, entry_split_first};
+use crate::packaging::{
+    CAPTURE_INFO_ENTRY, CaptureInfo, MANIFEST_ENTRY, PackageReader, PackageWriter, entry_split_first,
+};
 use crate::rollback::{ChangeJournal, NullJournal, RollbackJournal, UndoStatus};
 use crate::time::Timestamp;
 
@@ -42,7 +46,12 @@ impl MigrationEngine {
 
     // ───────────────────────────── Scan (old PC) ─────────────────────────────
 
-    pub fn scan(&self, options: &ScanOptions, progress: Option<ProgressSink>, cancel: &CancelToken) -> Result<Inventory> {
+    pub fn scan(
+        &self,
+        options: &ScanOptions,
+        progress: Option<ProgressSink>,
+        cancel: &CancelToken,
+    ) -> Result<Inventory> {
         let started = Instant::now();
         let _awake = keep_awake::start("Ferry is scanning this PC for a migration");
         log::info("Scanning this PC");
@@ -353,7 +362,10 @@ impl MigrationEngine {
                         match migrator.restore_entry(&context, item, &mut stream, cancel) {
                             Ok(()) => {}
                             Err(
-                                e @ (Error::Cancelled | Error::DiskFull(_) | Error::InvalidData(_) | Error::PackageRead(_)),
+                                e @ (Error::Cancelled
+                                | Error::DiskFull(_)
+                                | Error::InvalidData(_)
+                                | Error::PackageRead(_)),
                             ) => return Err(e),
                             Err(e) => {
                                 log::error(format!("Restoring {} failed: {e}", stream.name()));
@@ -433,8 +445,12 @@ impl MigrationEngine {
                 app_paths::try_delete_directory(&directory);
             }
         }
-        if !options.dry_run && report.items.iter().any(|i| matches!(i.status, ItemStatus::Succeeded | ItemStatus::Warnings)) {
-            report.notes.push("Sign out and back in (or restart) so Windows and your apps pick up the moved settings.".into());
+        if !options.dry_run
+            && report.items.iter().any(|i| matches!(i.status, ItemStatus::Succeeded | ItemStatus::Warnings))
+        {
+            report
+                .notes
+                .push("Sign out and back in (or restart) so Windows and your apps pick up the moved settings.".into());
         }
         report.finished_utc = Timestamp::now();
         report.refresh();
@@ -472,7 +488,9 @@ fn filter_users(all: Vec<UserProfileInfo>, wanted: &[String]) -> Vec<UserProfile
             .into_iter()
             .filter(|u| {
                 wanted.iter().any(|w| {
-                    w.eq_ignore_ascii_case(&u.sid) || w.eq_ignore_ascii_case(&u.account_name) || w.eq_ignore_ascii_case(&u.user_name)
+                    w.eq_ignore_ascii_case(&u.sid)
+                        || w.eq_ignore_ascii_case(&u.account_name)
+                        || w.eq_ignore_ascii_case(&u.user_name)
                 })
             })
             .collect();
@@ -493,7 +511,11 @@ fn with_mode(item: &InventoryItem, mode: Option<&str>) -> InventoryItem {
     copy
 }
 
-fn create_restore_point(report: &mut MigrationReport, progress: Option<&ProgressSink>, cancel: &CancelToken) -> Result<()> {
+fn create_restore_point(
+    report: &mut MigrationReport,
+    progress: Option<&ProgressSink>,
+    cancel: &CancelToken,
+) -> Result<()> {
     if !elevation::is_administrator() {
         return Ok(());
     }

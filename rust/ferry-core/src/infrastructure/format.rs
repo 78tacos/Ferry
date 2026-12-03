@@ -55,7 +55,7 @@ pub fn thousands(n: i64) -> String {
         out.push('-');
     }
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -80,7 +80,7 @@ pub fn parse_size(text: &str) -> Option<i64> {
     let (number, multiplier) =
         SUFFIXES.iter().find_map(|(s, m)| t.strip_suffix(s).map(|n| (n.to_string(), *m))).unwrap_or((t, 1));
     let value: f64 = number.parse().ok()?;
-    (value >= 0.0).then(|| (value * multiplier as f64) as i64)
+    (value >= 0.0).then_some((value * multiplier as f64) as i64)
 }
 
 #[cfg(test)]

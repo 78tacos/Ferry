@@ -84,10 +84,12 @@ fn create(root: &str, cancel: &CancelToken) -> Result<Option<Snapshot>> {
 
 impl Drop for ShadowCopyManager {
     fn drop(&mut self) {
-        let slots: Vec<Slot> = self.snapshots.lock().map(|mut m| m.drain().map(|(_, s)| s).collect()).unwrap_or_default();
+        let slots: Vec<Slot> =
+            self.snapshots.lock().map(|mut m| m.drain().map(|(_, s)| s).collect()).unwrap_or_default();
         for slot in slots {
             let Some(Some(snapshot)) = slot.lock().ok().and_then(|s| s.clone()) else { continue };
-            let script = format!("Get-CimInstance Win32_ShadowCopy -Filter \"ID='{}'\" | Remove-CimInstance", snapshot.id);
+            let script =
+                format!("Get-CimInstance Win32_ShadowCopy -Filter \"ID='{}'\" | Remove-CimInstance", snapshot.id);
             match powershell::run(&script, &CancelToken::new(), Some(Duration::from_secs(120))) {
                 Ok(r) if r.succeeded() => log::info(format!("Deleted shadow copy {}", snapshot.id)),
                 Ok(r) => log::warn(format!("Could not delete shadow copy {}: {}", snapshot.id, r.stderr.trim())),

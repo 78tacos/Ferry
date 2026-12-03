@@ -423,10 +423,10 @@ fn display_order(a: &str, b: &str) -> Ordering {
 /// The same program folder, moved to the system drive if the old drive letter doesn't exist here.
 fn target_install_path(drives: &[DriveSummary], install_location: &str) -> String {
     let root = paths::path_root(install_location);
-    if let Some(root) = &root {
-        if drives.iter().any(|d| ci_eq(&d.name, root)) {
-            return install_location.to_string();
-        }
+    if let Some(root) = &root
+        && drives.iter().any(|d| ci_eq(&d.name, root))
+    {
+        return install_location.to_string();
     }
     let system_root = paths::path_root(&known_folders::windows_dir()).unwrap_or_else(|| r"C:\".into());
     let rest = root.as_ref().map_or(install_location, |r| &install_location[r.len()..]);

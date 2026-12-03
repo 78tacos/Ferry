@@ -35,7 +35,7 @@ pub fn list() -> Vec<UndoInfo> {
             Err(e) => log::warn(format!("Ignoring unreadable undo data in {}: {e}", dir.display())),
         }
     }
-    result.sort_by(|a, b| b.created_utc.cmp(&a.created_utc));
+    result.sort_by_key(|info| std::cmp::Reverse(info.created_utc));
     result
 }
 
@@ -97,20 +97,20 @@ pub fn undo(
         }
         let r = &records[i];
         let done = total - i;
-        if done % 50 == 0 {
-            if let Some(p) = progress {
-                p(MigrationProgress {
-                    phase: "Undoing changes".into(),
-                    items_done: done as i32,
-                    items_total: total as i32,
-                    current_detail: r
-                        .path
-                        .clone()
-                        .or_else(|| r.reg.as_ref().map(|g| g.path.clone()))
-                        .or_else(|| r.description.clone()),
-                    ..Default::default()
-                });
-            }
+        if done.is_multiple_of(50)
+            && let Some(p) = progress
+        {
+            p(MigrationProgress {
+                phase: "Undoing changes".into(),
+                items_done: done as i32,
+                items_total: total as i32,
+                current_detail: r
+                    .path
+                    .clone()
+                    .or_else(|| r.reg.as_ref().map(|g| g.path.clone()))
+                    .or_else(|| r.description.clone()),
+                ..Default::default()
+            });
         }
         let outcome: Result<bool> = (|| {
             match r.op.as_str() {

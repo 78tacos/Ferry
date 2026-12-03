@@ -169,7 +169,8 @@ impl MigrationPlan {
             }
         }
         for (key, items) in groups {
-            let all_skipped = inventory.items.iter().filter(|i| portable(&i.id) == key).all(|i| !selection.contains(&i.id));
+            let all_skipped =
+                inventory.items.iter().filter(|i| portable(&i.id) == key).all(|i| !selection.contains(&i.id));
             if all_skipped {
                 plan.skip.push(format!("item:{key}"));
             } else {
@@ -233,5 +234,7 @@ fn glob(pattern: &str) -> Regex {
 }
 
 fn matches_user(user: &UserProfileInfo, name: &str) -> bool {
-    user.sid.eq_ignore_ascii_case(name) || user.account_name.eq_ignore_ascii_case(name) || user.user_name.eq_ignore_ascii_case(name)
+    user.sid.eq_ignore_ascii_case(name)
+        || user.account_name.eq_ignore_ascii_case(name)
+        || user.user_name.eq_ignore_ascii_case(name)
 }

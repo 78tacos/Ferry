@@ -45,11 +45,11 @@ pub fn try_delete_directory(path: &Path) {
 
 fn resolve_data_root() -> PathBuf {
     // Lets tests (and portable runs from a USB stick) keep Ferry's data somewhere else.
-    if let Ok(overridden) = std::env::var("FERRY_DATA_ROOT") {
-        if !overridden.is_empty() {
-            let _ = fs::create_dir_all(&overridden);
-            return PathBuf::from(overridden);
-        }
+    if let Ok(overridden) = std::env::var("FERRY_DATA_ROOT")
+        && !overridden.is_empty()
+    {
+        let _ = fs::create_dir_all(&overridden);
+        return PathBuf::from(overridden);
     }
     let program_data = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
     let machine = Path::new(&program_data).join("Ferry");

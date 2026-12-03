@@ -111,10 +111,10 @@ const SHELL_FOLDERS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Expl
 /// Resolves a user's folder from their own hive, expanding %USERPROFILE% to *their* profile (not ours). Falls back
 /// to the default location under the profile when the hive is unavailable.
 pub fn resolve(folder: KnownFolder, profile_path: &str, user_hive: Option<&RegKey>) -> String {
-    if let Some(hive) = user_hive {
-        if let Some(raw) = hive.open(SHELL_FOLDERS_KEY).ok().and_then(|k| k.get_text(folder.registry_value)) {
-            return expand_for_user(&raw, profile_path);
-        }
+    if let Some(hive) = user_hive
+        && let Some(raw) = hive.open(SHELL_FOLDERS_KEY).ok().and_then(|k| k.get_text(folder.registry_value))
+    {
+        return expand_for_user(&raw, profile_path);
     }
     paths::join(profile_path, folder.default_relative_path)
 }

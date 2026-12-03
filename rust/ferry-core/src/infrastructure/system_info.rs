@@ -3,8 +3,12 @@
 use windows::Win32::NetworkManagement::NetManagement::{
     NETSETUP_JOIN_STATUS, NetApiBufferFree, NetGetJoinInformation, NetSetupDomainName,
 };
-use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
-use windows::Win32::System::SystemInformation::{GetNativeSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO};
+use windows::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+};
+use windows::Win32::System::SystemInformation::{
+    GetNativeSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO,
+};
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 use crate::infrastructure::registry::RegKey;
@@ -35,7 +39,8 @@ pub fn collect() -> MachineInfo {
             product = product.replace("Windows 10", "Windows 11");
         }
         info.os_name = product;
-        info.os_display_version = cv.get_text("DisplayVersion").or_else(|| cv.get_text("ReleaseId")).unwrap_or_default();
+        info.os_display_version =
+            cv.get_text("DisplayVersion").or_else(|| cv.get_text("ReleaseId")).unwrap_or_default();
         let ubr = cv.get_dword("UBR").unwrap_or(0);
         info.os_version = format!("10.0.{build}.{ubr}");
     } else {
@@ -49,7 +54,13 @@ pub fn collect() -> MachineInfo {
 
     let (domain, ad_joined) = domain_join();
     let (entra, tenant) = entra_join();
-    info.domain_name = if ad_joined { domain } else if entra { tenant } else { None };
+    info.domain_name = if ad_joined {
+        domain
+    } else if entra {
+        tenant
+    } else {
+        None
+    };
     info.join_type = match (ad_joined, entra) {
         (true, true) => "Hybrid (Active Directory + Microsoft Entra ID)",
         (true, false) => "Active Directory",

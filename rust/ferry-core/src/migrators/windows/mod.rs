@@ -16,7 +16,6 @@ pub use personalization::PersonalizationMigrator;
 pub use printers::PrintersMigrator;
 pub use wifi::WifiMigrator;
 
-
 use crate::infrastructure::known_folders::expand_environment;
 use crate::infrastructure::registry::{REG_EXPAND_SZ, REG_SZ, RegKey, decode_string};
 

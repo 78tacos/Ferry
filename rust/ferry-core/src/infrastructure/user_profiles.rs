@@ -6,7 +6,8 @@ use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows::Win32::Security::{LookupAccountSidW, PSID, SID_NAME_USE};
 use windows::Win32::System::RemoteDesktop::{
-    WTS_INFO_CLASS, WTSDomainName, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW, WTSUserName,
+    WTS_INFO_CLASS, WTSDomainName, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW,
+    WTSUserName,
 };
 use windows::core::{HSTRING, PWSTR};
 
@@ -47,7 +48,8 @@ pub fn enumerate() -> Vec<UserProfileInfo> {
         let Some(raw_path) = key.get_text("ProfileImagePath") else { continue };
         let path = expand_environment(&raw_path);
         let folder_name = paths::file_name(path.trim_end_matches('\\')).to_string();
-        if !std::path::Path::new(&path).is_dir() || SYSTEM_PROFILE_NAMES.iter().any(|n| n.eq_ignore_ascii_case(&folder_name))
+        if !std::path::Path::new(&path).is_dir()
+            || SYSTEM_PROFILE_NAMES.iter().any(|n| n.eq_ignore_ascii_case(&folder_name))
         {
             continue;
         }
@@ -85,7 +87,8 @@ pub fn enumerate() -> Vec<UserProfileInfo> {
         }
     }
 
-    result.sort_by(|a, b| b.is_interactive_user.cmp(&a.is_interactive_user).then(b.last_used_utc.cmp(&a.last_used_utc)));
+    result
+        .sort_by(|a, b| b.is_interactive_user.cmp(&a.is_interactive_user).then(b.last_used_utc.cmp(&a.last_used_utc)));
     result
 }
 
@@ -213,10 +216,8 @@ mod tests {
 
     #[test]
     fn suggests_the_same_person_on_the_new_pc() {
-        let targets = vec![
-            profile("S-1-12-1-1", r"AzureAD\JaneSmith", false),
-            profile("S-1-5-21-9", r"NEWPC\admin", true),
-        ];
+        let targets =
+            vec![profile("S-1-12-1-1", r"AzureAD\JaneSmith", false), profile("S-1-5-21-9", r"NEWPC\admin", true)];
         let source = profile("S-1-5-21-1", r"CONTOSO\jane.smith", false);
         assert_eq!(suggest_mapping(&source, &targets).unwrap().sid, "S-1-12-1-1");
         let stranger = profile("S-1-5-21-2", r"CONTOSO\bob", false);

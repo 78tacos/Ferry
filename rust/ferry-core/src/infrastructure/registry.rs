@@ -9,11 +9,13 @@ use std::time::Duration;
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, WIN32_ERROR,
+};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_OPTION_NON_VOLATILE,
-    REG_SAM_FLAGS, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegDeleteValueW,
-    RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE,
+    REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteKeyW,
+    RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -103,7 +105,13 @@ impl RegKey {
     pub fn open_32(&self, path: &str) -> io::Result<RegKey> {
         let mut out = HKEY::default();
         check(unsafe {
-            RegOpenKeyExW(self.hkey, &HSTRING::from(path), None, KEY_READ | REG_SAM_FLAGS(0x0200 /* KEY_WOW64_32KEY */), &mut out)
+            RegOpenKeyExW(
+                self.hkey,
+                &HSTRING::from(path),
+                None,
+                KEY_READ | REG_SAM_FLAGS(0x0200 /* KEY_WOW64_32KEY */),
+                &mut out,
+            )
         })?;
         Ok(RegKey { hkey: out, owned: true })
     }
@@ -299,7 +307,7 @@ impl RegKey {
 }
 
 pub fn decode_string(bytes: &[u8]) -> String {
-    let wide: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let wide: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
     String::from_utf16_lossy(&wide[..end])
 }
@@ -310,7 +318,7 @@ pub fn encode_string(value: &str) -> Vec<u8> {
 
 /// REG_MULTI_SZ as .NET reads it: empty strings are kept, except the terminating one.
 pub fn decode_multi(bytes: &[u8]) -> Vec<String> {
-    let wide: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let wide: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     let mut out = Vec::new();
     let len = wide.len();
     let mut cur = 0;
@@ -441,8 +449,12 @@ impl RegValueData {
             }
             KIND_DWORD => RawValue { kind: REG_DWORD, bytes: (self.n.unwrap_or(0) as i32).to_le_bytes().to_vec() },
             KIND_QWORD => RawValue { kind: REG_QWORD, bytes: self.n.unwrap_or(0).to_le_bytes().to_vec() },
-            KIND_NONE => RawValue { kind: REG_NONE, bytes: b64().decode(self.b.as_deref().unwrap_or("")).unwrap_or_default() },
-            _ => RawValue { kind: REG_BINARY, bytes: b64().decode(self.b.as_deref().unwrap_or("")).unwrap_or_default() },
+            KIND_NONE => {
+                RawValue { kind: REG_NONE, bytes: b64().decode(self.b.as_deref().unwrap_or("")).unwrap_or_default() }
+            }
+            _ => {
+                RawValue { kind: REG_BINARY, bytes: b64().decode(self.b.as_deref().unwrap_or("")).unwrap_or_default() }
+            }
         }
     }
 
@@ -493,12 +505,15 @@ pub struct ApplyResult {
     pub errors: Vec<String>,
 }
 
+/// (relative key path, value name) → include?
+pub type ValueFilter<'a> = &'a dyn Fn(&str, &str) -> bool;
+
 pub struct CaptureFilter<'a> {
     pub max_keys: usize,
     /// Relative subkey path → skip it (and everything under it)?
     pub skip_subkey: Option<&'a dyn Fn(&str) -> bool>,
     /// (relative key path, value name) → include?
-    pub value_filter: Option<&'a dyn Fn(&str, &str) -> bool>,
+    pub value_filter: Option<ValueFilter<'a>>,
     pub recursive: bool,
 }
 
@@ -673,7 +688,11 @@ impl RegistryRoot {
         let base_path = target_path.unwrap_or(&export.path);
         let mut result = ApplyResult::default();
         for key_data in &export.keys {
-            let full_path = if key_data.path.is_empty() { base_path.to_string() } else { format!(r"{base_path}\{}", key_data.path) };
+            let full_path = if key_data.path.is_empty() {
+                base_path.to_string()
+            } else {
+                format!(r"{base_path}\{}", key_data.path)
+            };
             if dry_run {
                 result.values_written += key_data.values.len() as i32;
                 continue;
@@ -702,7 +721,9 @@ impl RegistryRoot {
                 }
                 match key.set_raw(&value.name, new_raw.kind, &new_raw.bytes) {
                     Ok(()) => result.values_written += 1,
-                    Err(e) => result.errors.push(format!(r"{full_path}\{}: {}", value.name, crate::error::io_message(&e))),
+                    Err(e) => {
+                        result.errors.push(format!(r"{full_path}\{}: {}", value.name, crate::error::io_message(&e)))
+                    }
                 }
             }
         }
@@ -800,10 +821,8 @@ impl UserHive {
 
 fn try_open(name: &str, writable: bool) -> Option<RegKey> {
     let users = RegKey::hku();
-    if writable {
-        if let Ok(k) = users.open_write(name) {
-            return Some(k);
-        }
+    if writable && let Ok(k) = users.open_write(name) {
+        return Some(k);
     }
     users.open(name).ok()
 }
@@ -837,9 +856,12 @@ impl Drop for UserHive {
 }
 
 /// Keeps user hives open for the length of an operation so each is loaded at most once.
+/// Open hives by SID, and why a SID's hive could not be opened.
+type HiveState = (HashMap<String, Arc<UserHive>>, HashMap<String, String>);
+
 pub struct HiveCache {
     writable: bool,
-    state: Mutex<(HashMap<String, Arc<UserHive>>, HashMap<String, String>)>,
+    state: Mutex<HiveState>,
 }
 
 impl HiveCache {
@@ -898,7 +920,8 @@ mod tests {
         key.set_multi("m", &["a".into(), "".into(), "b".into()]).unwrap();
         key.set_raw("b", REG_BINARY, &[1, 2, 3]).unwrap();
         key.set_raw("q", REG_QWORD, &7i64.to_le_bytes()).unwrap();
-        let export = capture(&RegKey::hkcu(), "HKCU", r"Software\FerryRsTest\Values", &CaptureFilter::default()).unwrap();
+        let export =
+            capture(&RegKey::hkcu(), "HKCU", r"Software\FerryRsTest\Values", &CaptureFilter::default()).unwrap();
         let values = &export.keys[0].values;
         let get = |n: &str| values.iter().find(|v| v.name == n).unwrap().clone();
         assert_eq!(get("s").s.as_deref(), Some(r"C:\Users\joe\x"));

@@ -113,10 +113,11 @@ pub fn target_root(ctx: &RestoreContext, item: &InventoryItem) -> String {
 pub fn default_target(source: &str, drives: &[DriveSummary], source_computer: &str) -> String {
     let root = paths::path_root(source);
     let is_unc = root.as_deref().is_some_and(|r| r.starts_with(r"\\"));
-    if let Some(root) = &root {
-        if !is_unc && drives.iter().any(|d| d.name.eq_ignore_ascii_case(root)) {
-            return source.to_string();
-        }
+    if let Some(root) = &root
+        && !is_unc
+        && drives.iter().any(|d| d.name.eq_ignore_ascii_case(root))
+    {
+        return source.to_string();
     }
     let system_drive =
         paths::path_root(&crate::infrastructure::known_folders::windows_dir()).unwrap_or_else(|| r"C:\".into());

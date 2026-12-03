@@ -19,10 +19,10 @@ impl IniFile {
                 ini.sections.push((line[1..line.len() - 1].to_string(), Vec::new()));
                 continue;
             }
-            if let (Some(eq), Some(section)) = (line.find('='), ini.sections.last_mut()) {
-                if eq > 0 {
-                    section.1.push((line[..eq].trim().to_string(), line[eq + 1..].trim().to_string()));
-                }
+            if let (Some(eq), Some(section)) = (line.find('='), ini.sections.last_mut())
+                && eq > 0
+            {
+                section.1.push((line[..eq].trim().to_string(), line[eq + 1..].trim().to_string()));
             }
         }
         ini

@@ -119,10 +119,10 @@ pub fn file_name(path: &str) -> &str {
 pub fn parent(path: &str) -> Option<String> {
     let p = normalize(path);
     let root = path_root(&p);
-    if let Some(r) = &root {
-        if ci_eq(r.trim_end_matches('\\'), p.trim_end_matches('\\')) {
-            return None;
-        }
+    if let Some(r) = &root
+        && ci_eq(r.trim_end_matches('\\'), p.trim_end_matches('\\'))
+    {
+        return None;
     }
     let i = p.rfind('\\')?;
     let parent = &p[..i];

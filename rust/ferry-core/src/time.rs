@@ -15,8 +15,7 @@ const FILETIME_EPOCH_TICKS: i64 = 504_911_232_000_000_000;
 const UNIX_EPOCH_DAYS: i64 = 719_162;
 
 /// A calendar date and time of day.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Civil {
     pub year: i64,
     pub month: u32,

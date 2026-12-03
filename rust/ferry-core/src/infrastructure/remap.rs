@@ -46,7 +46,7 @@ impl PathRemapper {
 
     fn ensure_sorted(&mut self) {
         if !self.sorted {
-            self.pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+            self.pairs.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
             self.sorted = true;
         }
     }
@@ -117,7 +117,7 @@ impl PathRemapper {
             std::borrow::Cow::Borrowed(&self.pairs)
         } else {
             let mut pairs = self.pairs.clone();
-            pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+            pairs.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
             std::borrow::Cow::Owned(pairs)
         }
     }
@@ -131,7 +131,10 @@ fn is_boundary_before(s: &[char], index: usize) -> bool {
 /// The match must end the string or be followed by a separator or a delimiter, never by more name characters.
 fn is_boundary_after(s: &[char], index: usize) -> bool {
     index >= s.len()
-        || matches!(s[index], '\\' | '/' | '"' | '\'' | ';' | ',' | ' ' | '\0' | '>' | '<' | ')' | ']' | '|' | '\r' | '\n' | '\t')
+        || matches!(
+            s[index],
+            '\\' | '/' | '"' | '\'' | ';' | ',' | ' ' | '\0' | '>' | '<' | ')' | ']' | '|' | '\r' | '\n' | '\t'
+        )
 }
 
 #[cfg(test)]

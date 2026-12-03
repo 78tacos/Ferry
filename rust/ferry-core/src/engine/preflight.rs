@@ -210,10 +210,10 @@ fn processes_for(selected: &[&InventoryItem]) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
     for item in selected.iter().filter(|i| i.migrator_id == "browsers" || i.migrator_id == "office") {
         let kind = item.prop("browser").or(item.prop("group")).unwrap_or("");
-        if let Some((_, process)) = PROCESS_BY_ITEM_KIND.iter().find(|(k, _)| k.eq_ignore_ascii_case(kind)) {
-            if !out.iter().any(|p| p.eq_ignore_ascii_case(process)) {
-                out.push(process);
-            }
+        if let Some((_, process)) = PROCESS_BY_ITEM_KIND.iter().find(|(k, _)| k.eq_ignore_ascii_case(kind))
+            && !out.iter().any(|p| p.eq_ignore_ascii_case(process))
+        {
+            out.push(process);
         }
     }
     out

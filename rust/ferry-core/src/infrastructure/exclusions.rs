@@ -64,7 +64,8 @@ impl ExclusionRules {
             return self;
         }
         self.pattern_text.push(if anchored { format!("\\{p}") } else { p.to_string() });
-        let regex = Regex::new(&format!("(?i)^{}$", glob_to_regex(p))).expect("glob patterns always make valid regexes");
+        let regex =
+            Regex::new(&format!("(?i)^{}$", glob_to_regex(p))).expect("glob patterns always make valid regexes");
         if anchored || p.contains('\\') {
             self.path_patterns.push(regex);
         } else {
@@ -84,7 +85,8 @@ impl ExclusionRules {
     /// `relative_path` is relative to the root being copied, backslash-separated.
     pub fn is_excluded(&self, relative_path: &str) -> bool {
         let name = relative_path.rsplit('\\').next().unwrap_or("");
-        self.name_patterns.iter().any(|r| r.is_match(name)) || self.path_patterns.iter().any(|r| r.is_match(relative_path))
+        self.name_patterns.iter().any(|r| r.is_match(name))
+            || self.path_patterns.iter().any(|r| r.is_match(relative_path))
     }
 }
 

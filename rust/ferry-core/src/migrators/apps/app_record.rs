@@ -250,7 +250,8 @@ pub fn read_installed(users: &[(&UserProfileInfo, Option<&RegKey>)]) -> Vec<AppR
 
     // The same program often registers in both views or for several users. Groups keep first-seen order and
     // prefer an entry that knows its install folder.
-    let mut groups: Vec<((String, String, Option<String>), Vec<AppRecord>)> = Vec::new();
+    type Key = (String, String, Option<String>);
+    let mut groups: Vec<(Key, Vec<AppRecord>)> = Vec::new();
     for app in apps {
         let key = (
             normalize(Some(&app.display_name)),

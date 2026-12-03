@@ -7,7 +7,9 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::infrastructure::exclusions::ExclusionRules;
-use crate::infrastructure::fs_util::{ATTR_DIRECTORY, ATTR_OFFLINE, ATTR_RECALL_ON_DATA_ACCESS, ATTR_RECALL_ON_OPEN, FileInfo};
+use crate::infrastructure::fs_util::{
+    ATTR_DIRECTORY, ATTR_OFFLINE, ATTR_RECALL_ON_DATA_ACCESS, ATTR_RECALL_ON_OPEN, FileInfo,
+};
 use crate::packaging::FileMeta;
 use crate::time::Timestamp;
 
@@ -150,7 +152,9 @@ mod tests {
         let mut walker = Walker::new(&root, Some(&rules), None);
         let entries: Vec<String> = walker.by_ref().map(|e| e.relative_path).collect();
         assert_eq!(entries.len(), 3, "{entries:?}");
-        assert!(entries.iter().position(|e| e == "a").unwrap() < entries.iter().position(|e| e == r"a\one.txt").unwrap());
+        assert!(
+            entries.iter().position(|e| e == "a").unwrap() < entries.iter().position(|e| e == r"a\one.txt").unwrap()
+        );
         assert_eq!(walker.stats.files, 2);
         assert_eq!(walker.stats.bytes, 3);
         let _ = fs::remove_dir_all(root);

@@ -30,7 +30,9 @@ pub fn to_local(t: Timestamp) -> Civil {
     let mut utc = SYSTEMTIME::default();
     let mut local = SYSTEMTIME::default();
     unsafe {
-        if FileTimeToSystemTime(&ft, &mut utc).is_err() || SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_err() {
+        if FileTimeToSystemTime(&ft, &mut utc).is_err()
+            || SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_err()
+        {
             return t.civil();
         }
     }

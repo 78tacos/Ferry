@@ -107,7 +107,6 @@ fn root_files(profile_path: &str, rules: &ExclusionRules) -> Vec<RootFile> {
     files
 }
 
-
 /// Measures folders on threads (one per folder) and fills in the items' sizes.
 pub(crate) fn measure_all(jobs: Vec<(InventoryItem, String, ExclusionRules)>) -> Vec<InventoryItem> {
     std::thread::scope(|scope| {

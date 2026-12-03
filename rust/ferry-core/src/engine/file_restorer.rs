@@ -541,7 +541,8 @@ pub fn alternate_name(path: &str, source_computer: &str, n: u32) -> String {
 /// else is left untouched.
 fn remap_text_content(content: &[u8], remap: &PathRemapper) -> Vec<u8> {
     if content.len() >= 2 && content[0] == 0xFF && content[1] == 0xFE {
-        let units: Vec<u16> = content[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> =
+            content[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         let text = String::from_utf16_lossy(&units);
         let remapped = remap.remap(&text);
         if remapped == text {
@@ -619,7 +620,7 @@ mod tests {
         let mut utf16 = vec![0xFF, 0xFE];
         utf16.extend(r"C:\Users\old".encode_utf16().flat_map(u16::to_le_bytes));
         let out = remap_text_content(&utf16, &remap);
-        let units: Vec<u16> = out[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = out[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         assert_eq!(String::from_utf16(&units).unwrap(), r"C:\Users\new");
         let binary = [0xC3u8, 0x28, b'C', b':'];
         assert_eq!(remap_text_content(&binary, &remap), binary.to_vec());

@@ -2,7 +2,7 @@
 
 use std::io::Read;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -142,7 +142,7 @@ pub fn run_raw(
 
 fn execute(
     mut command: Command,
-    file: &PathBuf,
+    file: &Path,
     shown: &str,
     cancel: &CancelToken,
     timeout: Option<Duration>,

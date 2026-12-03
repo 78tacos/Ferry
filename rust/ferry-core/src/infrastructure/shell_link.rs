@@ -169,7 +169,8 @@ mod tests {
     fn retargets_paths_inside_a_shortcut() {
         let dir = crate::packaging::tests::temp_dir("lnk");
         let lnk = dir.join("test.lnk");
-        create(&lnk, r"C:\Users\olduser\Documents\app.exe", r"/open C:\Users\olduser\file.txt", r"C:\Users\olduser").unwrap();
+        create(&lnk, r"C:\Users\olduser\Documents\app.exe", r"/open C:\Users\olduser\file.txt", r"C:\Users\olduser")
+            .unwrap();
         let mut remap = PathRemapper::new();
         remap.add(r"C:\Users\olduser", r"C:\Users\newuser");
         let remap = remap.prepared();
