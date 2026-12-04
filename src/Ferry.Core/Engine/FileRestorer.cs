@@ -30,8 +30,12 @@ public sealed class FileRestorer(RestoreContext context)
     private const long BackgroundLimit = 2 << 20;
     private const int Writers = 12;
 
+    private readonly record struct PathReservation(string Key, Task? Previous, TaskCompletionSource Gate);
+
     private readonly SemaphoreSlim slots = new(Writers);
     private readonly List<Task> pending = [];
+    private readonly object pathGate = new();
+    private readonly Dictionary<string, Task> activePaths = new(StringComparer.OrdinalIgnoreCase);
     private Exception? fatal;
 
     private static readonly HashSet<string> TextSettingExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -45,6 +49,42 @@ public sealed class FileRestorer(RestoreContext context)
     private static bool IsTextSetting(string path) =>
         TextSettingExtensions.Contains(Path.GetExtension(path)) || TextSettingNames.Contains(Path.GetFileName(path));
 
+    internal static string ReplacementTempPath(string target) => $"{target}.{Guid.NewGuid():N}.ferrytmp";
+
+    private static string NormalizePath(string path)
+    {
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return path;
+        }
+    }
+
+    private PathReservation ReservePath(string target)
+    {
+        var key = NormalizePath(target);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (pathGate)
+        {
+            activePaths.TryGetValue(key, out var previous);
+            activePaths[key] = gate.Task;
+            return new PathReservation(key, previous, gate);
+        }
+    }
+
+    private void ReleasePath(PathReservation reservation)
+    {
+        lock (pathGate)
+        {
+            if (activePaths.TryGetValue(reservation.Key, out var current) && ReferenceEquals(current, reservation.Gate.Task))
+                activePaths.Remove(reservation.Key);
+        }
+        reservation.Gate.TrySetResult();
+    }
+
     /// <summary>Restores a file entry to <paramref name="logicalPath"/> (a path on the new PC; sandboxing is applied here).</summary>
     /// <param name="remap">Rewrites paths inside shortcuts (and text settings when <paramref name="remapText"/> is set).</param>
     /// <param name="policy">Overrides the restore's conflict policy, e.g. settings files that must replace what's there.</param>
@@ -57,8 +97,25 @@ public sealed class FileRestorer(RestoreContext context)
     {
         ThrowIfFailed();
         var header = entry.Header;
-        if (!background || context.DryRun || header.Length > BackgroundLimit)
+        if (context.DryRun)
             return await WriteAsync(header, entry, null, item, logicalPath, remap, policy, remapText, ct).ConfigureAwait(false);
+
+        var target = context.Redirect(logicalPath);
+        if (!background || header.Length > BackgroundLimit)
+        {
+            var reservation = ReservePath(target);
+            try
+            {
+                if (reservation.Previous is not null)
+                    await reservation.Previous.ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                return await WriteAsync(header, entry, null, item, logicalPath, remap, policy, remapText, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                ReleasePath(reservation);
+            }
+        }
 
         byte[] content;
         try
@@ -71,10 +128,14 @@ public sealed class FileRestorer(RestoreContext context)
         }
 
         await slots.WaitAsync(ct).ConfigureAwait(false);
+        var bgReservation = ReservePath(target);
         var job = Task.Run(async () =>
         {
             try
             {
+                if (bgReservation.Previous is not null)
+                    await bgReservation.Previous.ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
                 await WriteAsync(header, null, content, item, logicalPath, remap, policy, remapText, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -94,6 +155,7 @@ public sealed class FileRestorer(RestoreContext context)
             }
             finally
             {
+                ReleasePath(bgReservation);
                 slots.Release();
             }
         }, CancellationToken.None);
@@ -132,14 +194,41 @@ public sealed class FileRestorer(RestoreContext context)
     private async Task<FileOutcome> WriteAsync(EntryHeader header, PackageEntry? entry, byte[]? content, InventoryItem item, string logicalPath,
         PathRemapper? remap, ConflictPolicy? policy, bool remapText, CancellationToken ct)
     {
-        var target = context.Redirect(logicalPath);
+        var initialTarget = context.Redirect(logicalPath);
+        var target = initialTarget;
         var results = context.Results;
         string? temp = null;
         var journaledNewFile = false;
+        PathReservation? alternateReservation = null;
         try
         {
             FileOutcome outcome;
-            (outcome, target) = await Decide(header, target, policy ?? context.Options.Conflicts, entry, content, ct).ConfigureAwait(false);
+            while (true)
+            {
+                (outcome, target) = await Decide(header, initialTarget, policy ?? context.Options.Conflicts, entry, content, ct).ConfigureAwait(false);
+                if (context.DryRun || outcome != FileOutcome.KeptBoth)
+                    break;
+
+                var candidateReservation = ReservePath(target);
+                try
+                {
+                    if (candidateReservation.Previous is not null)
+                        await candidateReservation.Previous.ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+
+                    if (!File.Exists(target))
+                    {
+                        alternateReservation = candidateReservation;
+                        candidateReservation = default;
+                        break;
+                    }
+                }
+                finally
+                {
+                    if (candidateReservation.Gate is not null)
+                        ReleasePath(candidateReservation);
+                }
+            }
             if (outcome is FileOutcome.SkippedIdentical or FileOutcome.SkippedExisting)
             {
                 if (entry is not null)
@@ -166,7 +255,7 @@ public sealed class FileRestorer(RestoreContext context)
                 context.Journal.FileCreated(target);
                 journaledNewFile = true;
             }
-            temp = replacing ? target + ".ferrytmp" : target;
+            temp = replacing ? ReplacementTempPath(target) : target;
             var isShortcut = remap is { IsEmpty: false } && target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase);
             long written;
             await using (var output = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, FileOptions.Asynchronous))
@@ -239,6 +328,8 @@ public sealed class FileRestorer(RestoreContext context)
                 TryRecordAbandonedCreate(target);
             // A hash compare may have kept a copy of the entry. Drop it when the write never took it.
             entry?.ReleaseUnusedReplay();
+            if (alternateReservation is { } alt)
+                ReleasePath(alt);
         }
     }
 
@@ -248,19 +339,28 @@ public sealed class FileRestorer(RestoreContext context)
         var target = context.Redirect(logicalPath);
         if (context.DryRun)
             return;
-        EnsureDirectory(Path.GetDirectoryName(target)!);
-        if (File.Exists(target))
+        var reservation = ReservePath(target);
+        try
         {
-            if (!replace)
-                return;
-            context.Journal.BackupFile(target);
+            reservation.Previous?.GetAwaiter().GetResult();
+            EnsureDirectory(Path.GetDirectoryName(target)!);
+            if (File.Exists(target))
+            {
+                if (!replace)
+                    return;
+                context.Journal.BackupFile(target);
+            }
+            else
+            {
+                context.Journal.FileCreated(target);
+            }
+            File.WriteAllBytes(target, data);
+            context.Results.FileDone(item, data.Length);
         }
-        else
+        finally
         {
-            context.Journal.FileCreated(target);
+            ReleasePath(reservation);
         }
-        File.WriteAllBytes(target, data);
-        context.Results.FileDone(item, data.Length);
     }
 
     public void RestoreDirectory(PackageEntry entry, string logicalPath)
