@@ -12,6 +12,7 @@ pub mod rollback;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod time;
+pub mod transport;
 
 pub use error::{CancelToken, Error, Result};
 

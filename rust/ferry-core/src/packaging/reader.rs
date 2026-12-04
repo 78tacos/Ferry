@@ -154,7 +154,7 @@ impl<R: Read> PackageReader<R> {
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
                 return Err(Error::invalid("This is not a Ferry migration file (it is empty or too short)."));
             }
-            Err(e) => return Err(Error::PackageRead(e)),
+            Err(e) => return Err(from_body_error(e)),
         }
         if &prefix[..8] != MAGIC {
             return Err(Error::invalid("This is not a Ferry migration file."));
@@ -169,7 +169,7 @@ impl<R: Read> PackageReader<R> {
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
                 return Err(Error::invalid("The migration file header is damaged."));
             }
-            Err(e) => return Err(Error::PackageRead(e)),
+            Err(e) => return Err(from_body_error(e)),
         }
         let header: PackageHeader =
             json::from_bytes(&header_bytes).map_err(|_| Error::invalid("The migration file header is damaged."))?;

@@ -41,6 +41,14 @@ pub enum Error {
     #[error("The disk is full while writing {0}. Free up space on the new PC and run the migration again.")]
     DiskFull(String),
 
+    /// Pairing with the other PC failed: a wrong code, or the two PCs run incompatible versions.
+    #[error("{0}")]
+    PairingFailed(String),
+
+    /// The other PC sent an error or cancelled the migration.
+    #[error("{0}")]
+    Remote(String),
+
     #[error("{}", io_message(.0))]
     Io(#[from] io::Error),
 

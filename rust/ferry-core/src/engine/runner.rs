@@ -365,7 +365,8 @@ impl MigrationEngine {
                                 e @ (Error::Cancelled
                                 | Error::DiskFull(_)
                                 | Error::InvalidData(_)
-                                | Error::PackageRead(_)),
+                                | Error::PackageRead(_)
+                                | Error::Remote(_)),
                             ) => return Err(e),
                             Err(e) => {
                                 log::error(format!("Restoring {} failed: {e}", stream.name()));
