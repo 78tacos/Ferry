@@ -324,4 +324,128 @@ public sealed class RestoreAndUndoTests : IDisposable
         Assert.Equal(@"C:\x\a (from PC).txt", FileRestorer.AlternateName(@"C:\x\a.txt", "PC"));
         Assert.Equal(@"C:\x\a (from PC 3)", FileRestorer.AlternateName(@"C:\x\a", "PC", 3));
     }
+
+    [Fact]
+    public void ReplacementTempPathsAreUniqueAndKeepFerryTmpExtension()
+    {
+        var target = Path.Combine(folder, "settings.ini");
+        var first = FileRestorer.ReplacementTempPath(target);
+        var second = FileRestorer.ReplacementTempPath(target);
+
+        Assert.NotEqual(first, second);
+        Assert.NotEqual(target + ".ferrytmp", first);
+        Assert.StartsWith(target + ".", first, StringComparison.Ordinal);
+        Assert.EndsWith(".ferrytmp", first, StringComparison.Ordinal);
+        Assert.EndsWith(".ferrytmp", second, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ConcurrentBackgroundOverwritesOnSameTargetDoNotRaceOrLeaveTempFiles()
+    {
+        var existing = Existing("race-overwrite.bin", "original", OldTime);
+        var (context, journal, results, item) = Context(ConflictPolicy.Overwrite);
+        var sub = Path.Combine(folder, "sub");
+        Directory.CreateDirectory(sub);
+        var nonNormalized = Path.Combine(sub, "..", "race-overwrite.bin");
+
+        const int count = 20;
+        var pad = new string('x', 32 * 1024);
+        for (var i = 0; i < count; i++)
+        {
+            var path = (i % 2 == 0) ? existing : nonNormalized;
+            await context.Files.RestoreAsync(
+                await Entry($"payload-{i:D2}-{pad}", NewTime.AddSeconds(i)),
+                item, path, default, background: true);
+        }
+
+        await context.Files.DrainAsync();
+
+        Assert.Equal(0, results.For(item).FilesFailed);
+        Assert.Equal(count, results.For(item).FilesDone);
+        Assert.StartsWith($"payload-{count - 1:D2}-", await File.ReadAllTextAsync(existing));
+        Assert.Empty(Directory.EnumerateFiles(folder, "*.ferrytmp"));
+
+        journal.Complete(UndoStatus.Completed);
+        journal.Dispose();
+        var report = await UndoEngine.UndoAsync(journal.Id, null, default, platformServices: false);
+        Assert.False(report.HasFailures);
+        Assert.Equal("original", await File.ReadAllTextAsync(existing));
+    }
+
+    [Fact]
+    public async Task ConcurrentBackgroundKeepBothOnNewTargetPreservesEveryFile()
+    {
+        var targetDir = Path.Combine(folder, "race-keepboth");
+        var target = Path.Combine(targetDir, "note.txt");
+        var (context, _, results, item) = Context(ConflictPolicy.KeepBoth);
+
+        const int count = 16;
+        var pad = new string('k', 32 * 1024);
+        var expected = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < count; i++)
+        {
+            var body = $"entry-{i:D2}-{pad}";
+            expected.Add(body);
+            await context.Files.RestoreAsync(
+                await Entry(body, OldTime.AddSeconds(i)),
+                item, target, default, background: true);
+        }
+
+        await context.Files.DrainAsync();
+
+        Assert.Equal(0, results.For(item).FilesFailed);
+        Assert.Equal(count, results.For(item).FilesDone);
+        Assert.Empty(Directory.EnumerateFiles(targetDir, "*.ferrytmp"));
+
+        var writtenFiles = Directory.EnumerateFiles(targetDir).ToList();
+        Assert.Equal(count, writtenFiles.Count);
+        var actual = writtenFiles.Select(File.ReadAllText).ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public async Task ConcurrentBackgroundKeepBothDoesNotCollideWithExplicitAlternateTarget()
+    {
+        var targetDir = Path.Combine(folder, "race-keepboth-alt");
+        var target = Path.Combine(targetDir, "doc.txt");
+        var explicitAlt = FileRestorer.AlternateName(target, "OLDPC", 1);
+        var (context, _, results, item) = Context(ConflictPolicy.KeepBoth);
+
+        var pad = new string('a', 32 * 1024);
+        var body1 = "first-" + pad;
+        var body2 = "second-" + pad;
+        var body3 = "third-" + pad;
+
+        await context.Files.RestoreAsync(await Entry(body1, OldTime), item, target, default, background: true);
+        await context.Files.RestoreAsync(await Entry(body2, OldTime.AddSeconds(1)), item, target, default, background: true);
+        await context.Files.RestoreAsync(await Entry(body3, OldTime.AddSeconds(2)), item, explicitAlt, default, background: true);
+        await context.Files.DrainAsync();
+
+        Assert.Equal(0, results.For(item).FilesFailed);
+        Assert.Equal(3, results.For(item).FilesDone);
+        Assert.Empty(Directory.EnumerateFiles(targetDir, "*.ferrytmp"));
+
+        var writtenFiles = Directory.EnumerateFiles(targetDir).ToList();
+        Assert.Equal(3, writtenFiles.Count);
+        var contents = writtenFiles.Select(File.ReadAllText).ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(new HashSet<string>([body1, body2, body3]), contents);
+    }
+
+    [Fact]
+    public async Task ForegroundRestoreSerializesAfterInFlightBackgroundWriteOnSamePath()
+    {
+        var target = Path.Combine(folder, "bg-then-fg.txt");
+        var (context, _, results, item) = Context(ConflictPolicy.Overwrite);
+        var pad = new string('z', 32 * 1024);
+
+        await context.Files.RestoreAsync(await Entry("background-" + pad, OldTime), item, target, default, background: true);
+        var outcome = await context.Files.RestoreAsync(await Entry("foreground-" + pad, NewTime), item, target, default, background: false);
+        await context.Files.DrainAsync();
+
+        Assert.Equal(FileOutcome.Replaced, outcome);
+        Assert.Equal(0, results.For(item).FilesFailed);
+        Assert.Equal(2, results.For(item).FilesDone);
+        Assert.StartsWith("foreground-", await File.ReadAllTextAsync(target));
+        Assert.Empty(Directory.EnumerateFiles(folder, "*.ferrytmp"));
+    }
 }
