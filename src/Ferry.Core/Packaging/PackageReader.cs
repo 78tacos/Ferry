@@ -236,7 +236,10 @@ public sealed class CaptureInfo
 public sealed class PackageEntry
 {
     /// <summary>Content larger than this is spilled to a temp file when a caller has to reread it to learn the hash.</summary>
-    private const long ReplayInMemoryLimit = 32L << 20;
+    internal const long ReplayInMemoryLimit = 32L << 20;
+
+    /// <summary>Hard upper bound for <see cref="ReadAllBytesAsync(CancellationToken)"/> and <see cref="ReadJsonAsync{T}"/>.</summary>
+    internal const long MaxInMemoryReadBytes = 64L << 20;
 
     private readonly PackageReader reader;
     private ContentStream? content;
@@ -290,41 +293,111 @@ public sealed class PackageEntry
     /// The SHA-256 the package stored after this entry. Reads the content when it has not been read yet and keeps
     /// those bytes so <see cref="OpenContent"/> can still return them. Null when the entry carries no content hash.
     /// </summary>
-    internal async Task<byte[]?> EnsureContentHashAsync(CancellationToken ct)
+    internal Task<byte[]?> EnsureContentHashAsync(CancellationToken ct) =>
+        EnsureContentHashAsync(ReplayInMemoryLimit, ct);
+
+    internal async Task<byte[]?> EnsureContentHashAsync(long inMemoryLimit, CancellationToken ct)
     {
         if (recordedHash is not null)
             return recordedHash;
         if (!Header.HasContent || consumed)
             return null;
 
-        if (Header.Length > ReplayInMemoryLimit)
+        var (bytes, spilledPath) = await ReadInMemoryOrSpillAsync(inMemoryLimit, ct).ConfigureAwait(false);
+        if (recordedHash is null)
+        {
+            if (spilledPath is not null)
+                TryDelete(spilledPath);
+            return null;
+        }
+        replayBytes = bytes;
+        replayPath = spilledPath;
+        return recordedHash;
+    }
+
+    /// <summary>
+    /// Reads the entry into memory if its actual byte count stays within <paramref name="inMemoryLimit"/>; otherwise
+    /// spills the full content to a temporary replay file and returns null so the caller can stream via <see cref="OpenContent"/>.
+    /// </summary>
+    internal async Task<byte[]?> TryReadInMemoryAsync(long inMemoryLimit, CancellationToken ct)
+    {
+        var (bytes, spilledPath) = await ReadInMemoryOrSpillAsync(inMemoryLimit, ct).ConfigureAwait(false);
+        if (bytes is not null)
+            return bytes;
+        replayPath = spilledPath;
+        return null;
+    }
+
+    private async Task<(byte[]? Bytes, string? SpilledPath)> ReadInMemoryOrSpillAsync(long inMemoryLimit, CancellationToken ct)
+    {
+        if (Header.Length > inMemoryLimit)
         {
             var path = Path.Combine(AppPaths.Temp, "replay-" + Guid.NewGuid().ToString("n"));
             try
             {
-                await using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16,
-                    FileOptions.Asynchronous | FileOptions.SequentialScan))
-                await using (var input = OpenContent())
-                    await input.CopyToAsync(output, 1 << 20, ct).ConfigureAwait(false);
+                await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
+                await using var input = OpenContent();
+                await input.CopyToAsync(output, 1 << 20, ct).ConfigureAwait(false);
             }
             catch
             {
                 TryDelete(path);
                 throw;
             }
-            if (recordedHash is null)
-            {
-                TryDelete(path);
-                return null;
-            }
-            replayPath = path;
-            return recordedHash;
+            return (null, path);
         }
 
-        replayBytes = await ReadAllBytesAsync(ct).ConfigureAwait(false);
-        if (recordedHash is null)
-            replayBytes = null;
-        return recordedHash;
+        var initialCap = (int)Math.Clamp(Header.Length, 0, Math.Min(inMemoryLimit, 16 << 20));
+        using var ms = new MemoryStream(initialCap);
+        var chunk = new byte[Math.Min(64 << 10, (int)Math.Max(1, Math.Min(inMemoryLimit + 1, 64 << 10)))];
+        string? spillPath = null;
+        FileStream? spill = null;
+        try
+        {
+            await using var input = OpenContent();
+            while (true)
+            {
+                var read = await input.ReadAsync(chunk, ct).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                if (spill is not null)
+                {
+                    await spill.WriteAsync(chunk.AsMemory(0, read), ct).ConfigureAwait(false);
+                }
+                else if (ms.Length + read > inMemoryLimit)
+                {
+                    spillPath = Path.Combine(AppPaths.Temp, "replay-" + Guid.NewGuid().ToString("n"));
+                    spill = new FileStream(spillPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16,
+                        FileOptions.Asynchronous | FileOptions.SequentialScan);
+                    if (ms.Length > 0)
+                    {
+                        ms.Position = 0;
+                        await ms.CopyToAsync(spill, 1 << 16, ct).ConfigureAwait(false);
+                    }
+                    await spill.WriteAsync(chunk.AsMemory(0, read), ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    ms.Write(chunk, 0, read);
+                }
+            }
+            if (spill is not null)
+            {
+                await spill.DisposeAsync().ConfigureAwait(false);
+                spill = null;
+                return (null, spillPath);
+            }
+            return (ms.ToArray(), null);
+        }
+        catch
+        {
+            if (spill is not null)
+                await spill.DisposeAsync().ConfigureAwait(false);
+            if (spillPath is not null)
+                TryDelete(spillPath);
+            throw;
+        }
     }
 
     /// <summary>Drops bytes retained by <see cref="EnsureContentHashAsync"/> when they will not be written.</summary>
@@ -352,12 +425,29 @@ public sealed class PackageEntry
         }
     }
 
-    public async Task<byte[]> ReadAllBytesAsync(CancellationToken ct)
+    public Task<byte[]> ReadAllBytesAsync(CancellationToken ct) =>
+        ReadAllBytesAsync(MaxInMemoryReadBytes, ct);
+
+    internal async Task<byte[]> ReadAllBytesAsync(long maxBytes, CancellationToken ct)
     {
-        // The recorded length is only a hint (and could be damaged); don't let it size a huge buffer up front.
-        using var ms = new MemoryStream((int)Math.Clamp(Header.Length, 0, 16 << 20));
+        // The recorded length is only a hint (and could be damaged); never trust it to bound RAM.
+        var initialCap = (int)Math.Clamp(Header.Length, 0, Math.Min(maxBytes, 16 << 20));
+        using var ms = new MemoryStream(initialCap);
+        var buffer = new byte[64 << 10];
+        long total = 0;
         await using (var s = OpenContent())
-            await s.CopyToAsync(ms, ct).ConfigureAwait(false);
+        {
+            while (true)
+            {
+                var read = await s.ReadAsync(buffer, ct).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                total += read;
+                if (total > maxBytes)
+                    throw new InvalidDataException($"Entry '{Name}' exceeds the maximum in-memory read limit ({maxBytes} bytes).");
+                ms.Write(buffer, 0, read);
+            }
+        }
         return ms.ToArray();
     }
 

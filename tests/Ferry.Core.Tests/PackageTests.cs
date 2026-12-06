@@ -235,6 +235,54 @@ public class PackageTests
         await Assert.ThrowsAsync<InvalidDataException>(() => reader.ReadNextAsync(default));
     }
 
+    [Fact]
+    public async Task ReadAllBytesAsyncEnforcesLimitDespiteZeroHeaderLength()
+    {
+        var payload = Compressible(4096);
+        var package = await WritePackage(null, w =>
+            w.WriteFileAsync("t/crafted.bin", "i", new MemoryStream(payload), new FileMeta(0, Created, Modified, 0)));
+
+        await using var reader = await Open(package, null);
+        var entry = await reader.ReadNextAsync(default);
+        Assert.Equal(0, entry!.Header.Length);
+        await Assert.ThrowsAsync<InvalidDataException>(() => entry.ReadAllBytesAsync(1024, default));
+    }
+
+    [Fact]
+    public async Task EnsureContentHashAndTryReadSpillWhenActualBytesExceedLimit()
+    {
+        var payload = Compressible(4096);
+        var package = await WritePackage(null, async w =>
+        {
+            await w.WriteFileAsync("t/a.bin", "i", new MemoryStream(payload), new FileMeta(0, Created, Modified, 0));
+            await w.WriteFileAsync("t/b.bin", "i", new MemoryStream(payload), new FileMeta(0, Created, Modified, 0));
+        });
+
+        await using var reader = await Open(package, null);
+
+        var first = await reader.ReadNextAsync(default);
+        Assert.Equal(0, first!.Header.Length);
+        var hash = await first.EnsureContentHashAsync(512, default);
+        Assert.NotNull(hash);
+        await using (var s = first.OpenContent())
+        using (var ms = new MemoryStream())
+        {
+            await s.CopyToAsync(ms);
+            Assert.Equal(payload, ms.ToArray());
+        }
+
+        var second = await reader.ReadNextAsync(default);
+        Assert.Equal(0, second!.Header.Length);
+        var inMemory = await second.TryReadInMemoryAsync(512, default);
+        Assert.Null(inMemory);
+        await using (var s = second.OpenContent())
+        using (var ms = new MemoryStream())
+        {
+            await s.CopyToAsync(ms);
+            Assert.Equal(payload, ms.ToArray());
+        }
+    }
+
     /// <summary>Returns some data, then fails like a file locked part-way through.</summary>
     private sealed class FailingStream(int failAfter) : Stream
     {
