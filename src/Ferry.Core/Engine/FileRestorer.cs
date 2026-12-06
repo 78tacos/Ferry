@@ -27,7 +27,9 @@ public sealed class FileRestorer(RestoreContext context)
         FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System | FileAttributes.Archive | FileAttributes.NotContentIndexed;
 
     /// <summary>Files up to this size may be written in the background (bounding memory to Writers × this, roughly).</summary>
-    private const long BackgroundLimit = 2 << 20;
+    internal const long BackgroundLimit = 2 << 20;
+    /// <summary>Text settings files up to this size are buffered for path remapping; larger files stream straight through.</summary>
+    internal const long TextRemapLimit = 16 << 20;
     private const int Writers = 12;
 
     private readonly record struct PathReservation(string Key, Task? Previous, TaskCompletionSource Gate);
@@ -101,7 +103,20 @@ public sealed class FileRestorer(RestoreContext context)
             return await WriteAsync(header, entry, null, item, logicalPath, remap, policy, remapText, ct).ConfigureAwait(false);
 
         var target = context.Redirect(logicalPath);
-        if (!background || header.Length > BackgroundLimit)
+        byte[]? content = null;
+        if (background && header.Length <= BackgroundLimit)
+        {
+            try
+            {
+                content = await entry.TryReadInMemoryAsync(BackgroundLimit, ct).ConfigureAwait(false);
+            }
+            catch (EntryAbortedException)
+            {
+                return FileOutcome.Failed;
+            }
+        }
+
+        if (content is null)
         {
             var reservation = ReservePath(target);
             try
@@ -115,16 +130,6 @@ public sealed class FileRestorer(RestoreContext context)
             {
                 ReleasePath(reservation);
             }
-        }
-
-        byte[] content;
-        try
-        {
-            content = await entry.ReadAllBytesAsync(ct).ConfigureAwait(false);
-        }
-        catch (EntryAbortedException)
-        {
-            return FileOutcome.Failed;
         }
 
         await slots.WaitAsync(ct).ConfigureAwait(false);
@@ -262,13 +267,40 @@ public sealed class FileRestorer(RestoreContext context)
             {
                 await using (var input = content is not null ? new MemoryStream(content, writable: false) : entry!.OpenContent())
                 {
-                    if (remapText && remap is { IsEmpty: false } && IsTextSetting(target) && header.Length < 16 << 20)
+                    if (remapText && remap is { IsEmpty: false } && IsTextSetting(target) && header.Length < TextRemapLimit)
                     {
                         using var buffer = new MemoryStream();
-                        await input.CopyToAsync(buffer, ct).ConfigureAwait(false);
-                        var bytes = RemapText(buffer.ToArray(), remap);
-                        await output.WriteAsync(bytes, ct).ConfigureAwait(false);
-                        written = buffer.Length;
+                        var chunk = new byte[64 << 10];
+                        var exceeded = false;
+                        while (true)
+                        {
+                            var read = await input.ReadAsync(chunk, ct).ConfigureAwait(false);
+                            if (read == 0)
+                                break;
+                            if (buffer.Length + read > TextRemapLimit)
+                            {
+                                if (buffer.Length > 0)
+                                {
+                                    buffer.Position = 0;
+                                    await buffer.CopyToAsync(output, 1 << 16, ct).ConfigureAwait(false);
+                                }
+                                await output.WriteAsync(chunk.AsMemory(0, read), ct).ConfigureAwait(false);
+                                await input.CopyToAsync(output, 1 << 20, ct).ConfigureAwait(false);
+                                exceeded = true;
+                                break;
+                            }
+                            buffer.Write(chunk, 0, read);
+                        }
+                        if (!exceeded)
+                        {
+                            var bytes = RemapText(buffer.ToArray(), remap);
+                            await output.WriteAsync(bytes, ct).ConfigureAwait(false);
+                            written = buffer.Length;
+                        }
+                        else
+                        {
+                            written = output.Length;
+                        }
                     }
                     else
                     {
