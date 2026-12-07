@@ -8,6 +8,7 @@ pub mod json;
 pub mod migrators;
 pub mod model;
 pub mod packaging;
+pub mod reporting;
 pub mod rollback;
 #[cfg(test)]
 pub(crate) mod test_support;

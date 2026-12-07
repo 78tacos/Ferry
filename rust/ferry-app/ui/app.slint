@@ -1,0 +1,226 @@
+// Ferry's window: a sidebar with the steps, and the current page with its title and Back / Next buttons.
+
+import { Button } from "std-widgets.slint";
+import { Bar, Caption, Icon, Link, MessageBar, Muted, Theme } from "theme.slint";
+import { Choice, FolderRow, Issue, Page, Peer, Problem, Step, SummaryLine, TreeRow, UndoRow, UserRow, Wizard } from "wizard.slint";
+import {
+    ConnectPage,
+    DonePage,
+    HomePage,
+    OpenFilePage,
+    ProgressPage,
+    ReceiveMethodPage,
+    RestoreOptionsPage,
+    ScanPage,
+    SaveFilePage,
+    SelectPage,
+    SendMethodPage,
+    SummaryPage,
+    UndoPage,
+    WaitPage,
+} from "pages.slint";
+
+export { Choice, FolderRow, Issue, Page, Peer, Problem, Step, SummaryLine, Theme, TreeRow, UndoRow, UserRow, Wizard }
+
+component StepPill inherits Rectangle {
+    in property <Step> step;
+    height: 36px;
+    border-radius: 6px;
+    background: root.step.state == 1 ? Theme.subtle : transparent;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Icon {
+            width: 24px;
+            horizontal-alignment: left;
+            font-size: 12px;
+            text: root.step.state == 0 ? "\u{E73E}" : root.step.state == 1 ? "\u{EA3B}" : "\u{EA3A}";
+            color: root.step.state == 0 ? Theme.success : root.step.state == 1 ? Theme.accent-text : Theme.text-tertiary;
+        }
+        Text {
+            text: root.step.name;
+            vertical-alignment: center;
+            color: root.step.state == 2 ? Theme.text-secondary : Theme.text;
+            font-weight: root.step.state == 1 ? 600 : 400;
+        }
+    }
+}
+
+component Sidebar inherits Rectangle {
+    background: Theme.sidebar;
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.stroke;
+    }
+    VerticalLayout {
+        padding-left: 20px;
+        padding-top: 24px;
+        padding-right: 16px;
+        padding-bottom: 16px;
+        HorizontalLayout {
+            padding-left: 2px;
+            padding-bottom: 30px;
+            spacing: 12px;
+            alignment: start;
+            Image {
+                source: @image-url("../assets/ferry-128.png");
+                width: 34px;
+                height: 34px;
+            }
+            VerticalLayout {
+                alignment: center;
+                Text {
+                    text: "Ferry";
+                    font-size: 20px;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+                Caption { text: "Move to a new PC"; }
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            accessible-role: list;
+            accessible-label: "Steps";
+            for step in Wizard.steps: StepPill { step: step; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        if !Wizard.is-admin: VerticalLayout {
+            padding-bottom: 12px;
+            Bar {
+                kind: 1;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: start;
+                        padding-top: 1px;
+                        Icon {
+                            text: "\u{EA18}";
+                            font-size: 14px;
+                            color: Theme.caution;
+                        }
+                    }
+                    Text {
+                        text: "Not running as administrator";
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+                Caption { text: "Only your own account can be moved, and programs, Wi-Fi and other machine settings are skipped."; }
+                HorizontalLayout {
+                    alignment: start;
+                    padding-top: 6px;
+                    Button {
+                        text: "Restart as administrator";
+                        clicked => { Wizard.restart-as-admin(); }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 2px;
+            spacing: 12px;
+            alignment: start;
+            Caption { text: Wizard.version-text; }
+            Link {
+                text: "Log";
+                clicked => { Wizard.open-log(); }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Ferry";
+    icon: @image-url("../assets/ferry-256.png");
+    preferred-width: 1180px;
+    preferred-height: 780px;
+    min-width: 940px;
+    min-height: 620px;
+    background: Theme.page;
+    default-font-family: "Segoe UI";
+    default-font-size: 14px;
+    HorizontalLayout {
+        Sidebar { width: 252px; }
+        VerticalLayout {
+            padding-left: 40px;
+            padding-top: 30px;
+            padding-right: 36px;
+            padding-bottom: 22px;
+            VerticalLayout {
+                padding-bottom: 22px;
+                spacing: 4px;
+                Text {
+                    text: Wizard.title;
+                    font-size: 28px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
+                if Wizard.subtitle != "": HorizontalLayout {
+                    alignment: start;
+                    Muted {
+                        text: Wizard.subtitle;
+                        max-width: 760px;
+                    }
+                }
+            }
+            if Wizard.error != "": HorizontalLayout {
+                alignment: start;
+                padding-bottom: 14px;
+                MessageBar {
+                    kind: 2;
+                    icon: "\u{E783}";
+                    text: Wizard.error;
+                    max-width: 760px;
+                }
+            }
+            VerticalLayout {
+                vertical-stretch: 1;
+                if Wizard.page == Page.home: HomePage { }
+                if Wizard.page == Page.send-method: SendMethodPage { }
+                if Wizard.page == Page.receive-method: ReceiveMethodPage { }
+                if Wizard.page == Page.connect: ConnectPage { }
+                if Wizard.page == Page.scan: ScanPage { }
+                if Wizard.page == Page.select: SelectPage { }
+                if Wizard.page == Page.save-file: SaveFilePage { }
+                if Wizard.page == Page.wait: WaitPage { }
+                if Wizard.page == Page.open-file: OpenFilePage { }
+                if Wizard.page == Page.restore-options: RestoreOptionsPage { }
+                if Wizard.page == Page.summary: SummaryPage { }
+                if Wizard.page == Page.progress: ProgressPage { }
+                if Wizard.page == Page.done: DonePage { }
+                if Wizard.page == Page.undo: UndoPage { }
+            }
+            HorizontalLayout {
+                padding-top: 18px;
+                spacing: 8px;
+                if Wizard.show-back: Button {
+                    text: "Back";
+                    min-width: 100px;
+                    enabled: Wizard.back-enabled && !Wizard.busy;
+                    clicked => { Wizard.back(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if Wizard.show-stop: Button {
+                    text: "Stop";
+                    min-width: 100px;
+                    enabled: Wizard.stop-enabled;
+                    clicked => { Wizard.stop(); }
+                }
+                if Wizard.show-next: Button {
+                    text: Wizard.next-text;
+                    primary: true;
+                    min-width: 130px;
+                    enabled: Wizard.next-enabled && !Wizard.busy;
+                    clicked => { Wizard.next(); }
+                }
+            }
+        }
+    }
+}

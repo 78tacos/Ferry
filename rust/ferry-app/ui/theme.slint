@@ -1,0 +1,391 @@
+// Colours, text styles and the small building blocks the pages share. The colours follow the Windows 11
+// (WinUI) light and dark palettes, so Ferry 2.0 looks like Ferry 1.0's WPF Fluent theme.
+
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    // "Segoe Fluent Icons" on Windows 11, "Segoe MDL2 Assets" on Windows 10 (same code points); set at startup.
+    in property <string> icon-font: "Segoe MDL2 Assets";
+
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> page: dark ? #202020 : #f3f3f3;
+    out property <color> sidebar: dark ? #2a2a2a : #ebebeb;
+    out property <color> card: dark ? #2b2b2b : #fbfbfb;
+    out property <color> card-hover: dark ? #323232 : #f6f6f6;
+    out property <color> card-pressed: dark ? #282828 : #f0f0f0;
+    out property <color> stroke: dark ? #1d1d1d : #e5e5e5;
+    out property <color> divider: dark ? #3a3a3a : #e0e0e0;
+    out property <color> subtle: dark ? #ffffff0f : #0000000a;
+    out property <color> subtle-hover: dark ? #ffffff0a : #00000006;
+    out property <color> text: dark ? #ffffff : #1b1b1b;
+    out property <color> text-secondary: dark ? #c8c8c8 : #5f5f5f;
+    out property <color> text-tertiary: dark ? #9a9a9a : #8a8a8a;
+    out property <color> text-disabled: dark ? #7a7a7a : #a0a0a0;
+    out property <color> accent: dark ? #60cdff : #005fb8;
+    out property <color> accent-text: dark ? #99ebff : #003e92;
+    out property <color> on-accent: dark ? #000000 : #ffffff;
+    out property <color> check-bg: dark ? #00000030 : #ffffffb3;
+    out property <color> check-border: dark ? #ffffff8a : #00000073;
+    out property <color> disabled: dark ? #ffffff29 : #00000038;
+    out property <color> caution: dark ? #fce100 : #9d5d00;
+    out property <color> caution-bg: dark ? #433519 : #fff4ce;
+    out property <color> critical: dark ? #ff99a4 : #c42b1c;
+    out property <color> critical-bg: dark ? #442726 : #fde7e9;
+    out property <color> success: dark ? #6ccb5f : #0f7b0f;
+    out property <color> success-bg: dark ? #393d1b : #dff6dd;
+    out property <color> info-bg: dark ? #2e2e2e : #f7f7f7;
+}
+
+// A glyph from the Windows icon font.
+export component Icon inherits Text {
+    font-family: Theme.icon-font;
+    font-size: 16px;
+    color: Theme.text;
+    vertical-alignment: center;
+    horizontal-alignment: center;
+    accessible-role: none;
+}
+
+export component Body inherits Text {
+    font-size: 14px;
+    color: Theme.text;
+    wrap: word-wrap;
+}
+
+export component Strong inherits Text {
+    font-size: 14px;
+    font-weight: 600;
+    color: Theme.text;
+    wrap: word-wrap;
+}
+
+export component Muted inherits Text {
+    font-size: 14px;
+    color: Theme.text-secondary;
+    wrap: word-wrap;
+}
+
+export component Caption inherits Text {
+    font-size: 12px;
+    color: Theme.text-secondary;
+    wrap: word-wrap;
+}
+
+export component SectionTitle inherits Text {
+    font-size: 18px;
+    font-weight: 600;
+    color: Theme.text;
+}
+
+// A clickable piece of accent-coloured text.
+export component Link inherits Text {
+    callback clicked;
+    font-size: 12px;
+    color: touch.has-hover ? Theme.accent : Theme.accent-text;
+    accessible-role: button;
+    accessible-label: self.text;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Card inherits Rectangle {
+    background: Theme.card;
+    border-color: Theme.stroke;
+    border-width: 1px;
+    border-radius: 8px;
+}
+
+// An info (0), warning (1), error (2) or success (3) bar around any content.
+export component Bar inherits Rectangle {
+    in property <int> kind;
+    background: kind == 1 ? Theme.caution-bg : kind == 2 ? Theme.critical-bg : kind == 3 ? Theme.success-bg : Theme.info-bg;
+    border-color: Theme.stroke;
+    border-width: 1px;
+    border-radius: 6px;
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 2px;
+        @children
+    }
+}
+
+// A bar holding one message, with an optional glyph.
+export component MessageBar inherits Bar {
+    in property <string> text;
+    in property <string> icon;
+    HorizontalLayout {
+        spacing: 10px;
+        if root.icon != "": VerticalLayout {
+            alignment: start;
+            Icon {
+                text: root.icon;
+                color: root.kind == 2 ? Theme.critical : root.kind == 1 ? Theme.caution : Theme.text;
+            }
+        }
+        Body {
+            text: root.text;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+// A two- or three-state box: 0 unticked, 1 ticked, 2 partly ticked.
+export component Check inherits Rectangle {
+    in property <int> state;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggled;
+    width: 20px;
+    height: 20px;
+    border-radius: 4px;
+    background: root.state == 0 ? (touch.has-hover && root.enabled ? Theme.subtle : Theme.check-bg) : (root.enabled ? Theme.accent : Theme.disabled);
+    border-width: root.state == 0 ? 1px : 0px;
+    border-color: root.enabled ? Theme.check-border : Theme.disabled;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.state == 1;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.toggled();
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+    if root.state != 0: Icon {
+        text: root.state == 1 ? "\u{E73E}" : "\u{E738}";
+        font-size: 12px;
+        color: Theme.on-accent;
+    }
+}
+
+// A tick box with a label that wraps; the whole row toggles it.
+export component CheckRow inherits Rectangle {
+    in-out property <bool> checked;
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    function flip() {
+        if (root.enabled) {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.flip(); }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == " ") {
+                root.flip();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            focus.focus();
+            root.flip();
+        }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: start;
+            Check {
+                state: root.checked ? 1 : 0;
+                enabled: root.enabled;
+                toggled => {
+                    focus.focus();
+                    root.flip();
+                }
+            }
+        }
+        Body {
+            text: root.text;
+            color: root.enabled ? Theme.text : Theme.text-disabled;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+    }
+    if focus.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.text;
+    }
+}
+
+// One choice of several: a round button, a title and a line of description.
+export component RadioRow inherits Rectangle {
+    in property <bool> selected;
+    in property <string> title;
+    in property <string> description;
+    callback picked;
+    accessible-role: radio-button;
+    accessible-label: root.title;
+    accessible-description: root.description;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.picked(); }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " ") {
+                root.picked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            focus.focus();
+            root.picked();
+        }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 1px;
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                background: root.selected ? Theme.accent : (touch.has-hover ? Theme.subtle : Theme.check-bg);
+                border-width: root.selected ? 0px : 1px;
+                border-color: Theme.check-border;
+                if root.selected: Rectangle {
+                    width: touch.has-hover ? 10px : 8px;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: Theme.on-accent;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            Strong { text: root.title; }
+            Caption { text: root.description; }
+        }
+    }
+    if focus.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.text;
+    }
+}
+
+// A big clickable card: icon, title, optional badge, description and a chevron.
+export component ChoiceCard inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> description;
+    in property <string> badge;
+    callback clicked;
+    background: touch.pressed ? Theme.card-pressed : touch.has-hover ? Theme.card-hover : Theme.card;
+    border-color: touch.has-hover || focus.has-focus ? Theme.accent : Theme.stroke;
+    border-width: focus.has-focus ? 2px : 1px;
+    border-radius: 8px;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-description: root.description;
+    accessible-action-default => { root.clicked(); }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 18px;
+        padding-bottom: 18px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: start;
+            Rectangle {
+                width: 44px;
+                height: 44px;
+                border-radius: 10px;
+                background: Theme.accent;
+                Icon {
+                    text: root.icon;
+                    font-size: 20px;
+                    color: Theme.on-accent;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                Text {
+                    text: root.title;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+                if root.badge != "": VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        background: Theme.success-bg;
+                        border-radius: 10px;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 1px;
+                            padding-bottom: 2px;
+                            Text {
+                                text: root.badge;
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: Theme.success;
+                            }
+                        }
+                    }
+                }
+            }
+            Muted { text: root.description; }
+        }
+        Icon {
+            text: "\u{E76C}";
+            font-size: 14px;
+            color: Theme.text-secondary;
+        }
+    }
+}

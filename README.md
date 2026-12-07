@@ -155,3 +155,25 @@ tests/             xUnit tests: packaging, crypto, network pairing, restore/undo
 
 Adding a new kind of data means adding an `IMigrator` (scan → items, capture → package entries, restore entries →
 changes recorded in the journal) and listing it in `MigratorCatalog`.
+
+### Rust version (2.0, in progress)
+
+`rust/` is a rewrite of Ferry in Rust, on the `rust-rewrite` branch. It stays compatible with 1.0: the same
+`.ferry` file format, network pairing and protocol, and undo data, so a 1.0 PC and a 2.0 PC can move to each other
+and undo each other's migrations. Requires a current stable Rust toolchain on Windows (built with 1.100).
+
+```powershell
+cd rust
+cargo test --workspace
+cargo run -p ferry-app        # the wizard (Slint, Fluent style, light/dark)
+cargo run -p ferry-cli -- scan
+..\build\publish-rust.ps1     # tests, then release Ferry.exe + ferry-cli.exe in dist\Ferry-<version>\
+```
+
+```text
+rust/ferry-core/   model, engine, migrators, packaging, transport, rollback, infrastructure, reporting
+                   (one module per folder of src/Ferry.Core)
+rust/ferry-cli/    ferry-cli.exe, same commands, options and exit codes as 1.0
+rust/ferry-app/    Ferry.exe: ui/*.slint (pages and theme), src/pages.rs (what each page does),
+                   src/app.rs (navigation and worker threads), src/tree.rs (the "what to move" tree)
+```

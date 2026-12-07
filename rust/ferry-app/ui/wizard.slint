@@ -1,0 +1,214 @@
+// Everything the Rust side shows and hears about. Rust owns the state: it fills these properties for the
+// current page and handles every callback. Text the user types is bound both ways, so Rust can also set it.
+
+export enum Page {
+    home,
+    send-method,
+    receive-method,
+    connect,
+    scan,
+    select,
+    save-file,
+    wait,
+    open-file,
+    restore-options,
+    summary,
+    progress,
+    done,
+    undo,
+}
+
+// A sidebar step: state 0 done, 1 current, 2 still to come.
+export struct Step {
+    name: string,
+    state: int,
+}
+
+export struct Peer {
+    name: string,
+    details: string,
+}
+
+export struct Issue {
+    text: string,
+    blocking: bool,
+}
+
+// One visible row of the "what to move" tree. check: 0 off, 1 on, 2 partly.
+export struct TreeRow {
+    node: int,
+    depth: int,
+    header: bool,
+    icon: string,
+    name: string,
+    description: string,
+    warning: string,
+    check: int,
+    expandable: bool,
+    expanded: bool,
+    count-text: string,
+    size-text: string,
+    modes: [string],
+    mode-index: int,
+    mode-text: string,
+}
+
+export struct UserRow {
+    source-text: string,
+    count-text: string,
+    options: [string],
+    selected: int,
+}
+
+export struct Choice {
+    title: string,
+    description: string,
+}
+
+export struct FolderRow {
+    source: string,
+    target: string,
+}
+
+export struct SummaryLine {
+    name: string,
+    count: string,
+    size: string,
+}
+
+export struct Problem {
+    name: string,
+    group: string,
+    message: string,
+}
+
+export struct UndoRow {
+    title: string,
+    details: string,
+    can-undo: bool,
+}
+
+export global Wizard {
+    // ── Window chrome ──
+    in property <Page> page;
+    in property <[Step]> steps;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> error;
+    in property <bool> is-admin: true;
+    in property <string> version-text;
+    in property <bool> show-back;
+    in property <bool> show-next;
+    in property <bool> show-stop;
+    in property <bool> back-enabled: true;
+    in property <bool> next-enabled: true;
+    in property <bool> stop-enabled: true;
+    in property <string> next-text: "Next";
+    in property <bool> busy;
+    callback back();
+    callback next();
+    callback stop();
+    callback restart-as-admin();
+    callback open-log();
+    // A choice card or link, by name ("old-pc", "send-network", "reports"…).
+    callback choose(string);
+    // A tick box or text box changed, by name.
+    callback set-flag(string, bool);
+    callback set-text(string, string);
+
+    // ── Home ──
+    in property <string> machine-text;
+
+    // ── Connect (old PC) ──
+    in property <[Peer]> peers;
+    in property <int> peer-index: -1;
+    in-out property <string> address;
+    in-out property <string> code;
+    callback pick-peer(int);
+
+    // ── Scan, wait ──
+    in property <string> status;
+
+    // ── Choose what to move ──
+    in property <[string]> warnings;
+    in property <[TreeRow]> tree;
+    in property <string> select-summary;
+    in property <bool> can-add-folders;
+    in-out property <string> filter;
+    callback tree-check(int);
+    callback tree-expand(int);
+    callback tree-mode(int, int);
+    callback preset(string);
+    callback add-folder();
+    callback save-plan();
+
+    // ── Save the migration file ──
+    in-out property <string> save-path;
+    in property <string> size-text;
+    in-out property <bool> use-password: true;
+    in-out property <string> password;
+    in-out property <string> confirm;
+    in property <string> password-hint;
+    in-out property <bool> use-shadow;
+    in property <bool> can-shadow;
+    in property <[Issue]> issues;
+    callback browse();
+
+    // ── Wait for the old PC (new PC) ──
+    in property <string> pairing-code;
+    in property <bool> connected;
+    in property <string> computer-name;
+    in property <string> address-text;
+
+    // ── Open a migration file (new PC) ──
+    in-out property <string> open-path;
+    in property <string> file-info;
+    in property <bool> needs-password;
+
+    // ── Restore options ──
+    in property <[UserRow]> users;
+    in property <[Choice]> conflicts;
+    in property <int> conflict-index;
+    in property <[FolderRow]> folders;
+    in-out property <bool> restore-point;
+    in-out property <bool> close-apps;
+    in-out property <bool> dry-run;
+    callback user-picked(int, int);
+    callback conflict-picked(int);
+    callback folder-edited(int, string);
+
+    // ── Summary ──
+    in property <[SummaryLine]> summary-lines;
+    in property <string> summary-total;
+    in property <[string]> mappings;
+    in property <string> apps-text;
+    in property <bool> has-running-apps;
+    callback close-running-apps();
+
+    // ── Progress ──
+    in property <string> phase;
+    in property <float> progress;
+    in property <bool> indeterminate: true;
+    in property <string> bytes-text;
+    in property <string> speed-text;
+    in property <string> current-item;
+    in property <string> current-detail;
+    in property <string> elapsed-text;
+
+    // ── Done ──
+    in property <[string]> manual-steps;
+    in property <[string]> programs-not-moved;
+    in property <string> programs-title;
+    in property <[Problem]> problems;
+    in property <[string]> notes;
+    in property <bool> has-report;
+    in property <bool> has-remote-report;
+    in property <bool> has-file;
+    in property <bool> can-undo;
+
+    // ── Undo ──
+    in property <[UndoRow]> undo-rows;
+    in property <int> undo-index: -1;
+    callback undo-picked(int);
+    callback discard();
+}

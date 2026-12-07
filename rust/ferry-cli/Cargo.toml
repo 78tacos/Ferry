@@ -1,7 +1,13 @@
 [package]
 name = "ferry-cli"
+description = "Ferry command line: scripted and silent PC migrations."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+ferry-core = { path = "../ferry-core" }
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[build-dependencies]
+embed-manifest = "1"

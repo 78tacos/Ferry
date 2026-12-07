@@ -1,0 +1,1038 @@
+// The wizard's pages. Each reads what it shows from the Wizard global and reports clicks and edits back to it.
+
+import { Button, ComboBox, LineEdit, ListView, ProgressIndicator, ScrollView } from "std-widgets.slint";
+import { Bar, Body, Caption, Card, Check, CheckRow, ChoiceCard, Icon, Link, MessageBar, Muted, RadioRow, SectionTitle, Strong, Theme } from "theme.slint";
+import { Page, TreeRow, Wizard } from "wizard.slint";
+
+// A left-aligned column at most `max` wide. Its rows keep their natural height: in a scroll view the column is
+// given at least the visible height, which would otherwise be shared out between them.
+component Column inherits HorizontalLayout {
+    in property <length> max: 760px;
+    in property <length> gap: 0px;
+    alignment: start;
+    VerticalLayout {
+        preferred-width: root.max;
+        max-width: root.max;
+        spacing: root.gap;
+        alignment: start;
+        @children
+    }
+}
+
+component Gap inherits Rectangle {
+    in property <length> size: 18px;
+    height: self.size;
+}
+
+// ───────────────────────────── Start ─────────────────────────────
+
+export component HomePage inherits VerticalLayout {
+    alignment: start;
+    Column {
+        gap: 10px;
+        ChoiceCard {
+            icon: "\u{E898}";
+            title: "This is my old PC";
+            description: "Send files, settings and programs from this PC to your new one, over the network or with a migration file.";
+            clicked => { Wizard.choose("old-pc"); }
+        }
+        ChoiceCard {
+            icon: "\u{E896}";
+            title: "This is my new PC";
+            description: "Bring everything over from your old PC, and reinstall your programs automatically.";
+            clicked => { Wizard.choose("new-pc"); }
+        }
+        ChoiceCard {
+            icon: "\u{E7A7}";
+            title: "Undo a migration";
+            description: "Put this PC back the way it was before something was moved onto it.";
+            clicked => { Wizard.choose("undo"); }
+        }
+        HorizontalLayout {
+            padding-left: 4px;
+            spacing: 16px;
+            alignment: start;
+            Caption {
+                text: Wizard.machine-text;
+                wrap: no-wrap;
+                vertical-alignment: center;
+            }
+            Link {
+                text: "Past reports";
+                vertical-alignment: center;
+                clicked => { Wizard.choose("reports"); }
+            }
+        }
+    }
+}
+
+export component SendMethodPage inherits VerticalLayout {
+    alignment: start;
+    Column {
+        gap: 10px;
+        ChoiceCard {
+            icon: "\u{E701}";
+            title: "Over the network";
+            badge: "Recommended";
+            description: "Both PCs on the same network (Wi-Fi or cable). The fastest way, and you pick what to move on the new PC.";
+            clicked => { Wizard.choose("send-network"); }
+        }
+        ChoiceCard {
+            icon: "\u{E88E}";
+            title: "With a migration file";
+            description: "Save everything to a USB drive, external disk or network share, then open it on the new PC. Good when the PCs can't be connected.";
+            clicked => { Wizard.choose("send-file"); }
+        }
+    }
+}
+
+export component ReceiveMethodPage inherits VerticalLayout {
+    alignment: start;
+    Column {
+        gap: 10px;
+        ChoiceCard {
+            icon: "\u{E701}";
+            title: "Over the network";
+            badge: "Recommended";
+            description: "Ferry waits here and shows a code. Type it on the old PC to connect.";
+            clicked => { Wizard.choose("receive-network"); }
+        }
+        ChoiceCard {
+            icon: "\u{E8E5}";
+            title: "From a migration file";
+            description: "Open the .ferry file saved on your old PC.";
+            clicked => { Wizard.choose("receive-file"); }
+        }
+    }
+}
+
+// ───────────────────────────── Old PC ─────────────────────────────
+
+component PeerRow inherits Rectangle {
+    in property <string> name;
+    in property <string> details;
+    in property <bool> selected;
+    callback clicked;
+    border-radius: 6px;
+    background: root.selected ? Theme.subtle : touch.has-hover ? Theme.subtle-hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.name;
+    accessible-description: root.details;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if root.selected: Rectangle {
+        x: 0;
+        width: 3px;
+        height: parent.height - 16px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 12px;
+        Icon {
+            text: "\u{E7F8}";
+            font-size: 22px;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Strong {
+                text: root.name;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+            Caption {
+                text: root.details;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+export component ConnectPage inherits HorizontalLayout {
+    alignment: start;
+    spacing: 24px;
+    VerticalLayout {
+        alignment: start;
+        Card {
+            min-width: 280px;
+            preferred-width: 496px;
+            max-width: 496px;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                Strong { text: "New PCs waiting on this network"; }
+                VerticalLayout {
+                    min-height: 180px;
+                    if Wizard.peers.length == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        vertical-stretch: 1;
+                        HorizontalLayout {
+                            alignment: center;
+                            padding-bottom: 8px;
+                            ProgressIndicator {
+                                width: 120px;
+                                indeterminate: true;
+                            }
+                        }
+                        Muted {
+                            text: "Looking for a new PC running Ferry…";
+                            horizontal-alignment: center;
+                        }
+                        Caption {
+                            text: "If it doesn't show up, type its name or address instead.";
+                            horizontal-alignment: center;
+                        }
+                    }
+                    if Wizard.peers.length > 0: VerticalLayout {
+                        alignment: start;
+                        spacing: 2px;
+                        for peer[i] in Wizard.peers: PeerRow {
+                            name: peer.name;
+                            details: peer.details;
+                            selected: i == Wizard.peer-index;
+                            clicked => { Wizard.pick-peer(i); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        width: 300px;
+        alignment: start;
+        spacing: 6px;
+        Strong { text: "New PC's name or address"; }
+        LineEdit {
+            text <=> Wizard.address;
+            accessible-label: "New PC name or address";
+            edited(text) => { Wizard.set-text("address", text); }
+        }
+        Gap { size: 12px; }
+        Strong { text: "Pairing code shown on the new PC"; }
+        LineEdit {
+            text <=> Wizard.code;
+            font-size: 20px;
+            font-family: "Consolas";
+            accessible-label: "Pairing code";
+            edited(text) => { Wizard.set-text("code", text); }
+            accepted => { Wizard.next(); }
+        }
+        Caption { text: "The connection is encrypted, and only the PC showing this code can receive your data."; }
+        if Wizard.busy: VerticalLayout {
+            padding-top: 12px;
+            ProgressIndicator { indeterminate: true; }
+        }
+    }
+}
+
+export component ScanPage inherits VerticalLayout {
+    alignment: start;
+    Column {
+        max: 720px;
+        Card {
+            VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                ProgressIndicator { indeterminate: true; }
+                Muted {
+                    text: Wizard.status;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}
+
+export component SaveFilePage inherits ScrollView {
+    Column {
+        max: 720px;
+        gap: 6px;
+        Strong { text: "Save to"; }
+        HorizontalLayout {
+            spacing: 8px;
+            LineEdit {
+                text <=> Wizard.save-path;
+                horizontal-stretch: 1;
+                accessible-label: "Save to";
+                edited(text) => { Wizard.set-text("save-path", text); }
+            }
+            Button {
+                text: "Browse…";
+                min-width: 96px;
+                clicked => { Wizard.browse(); }
+            }
+        }
+        Caption { text: Wizard.size-text; }
+        Gap { size: 14px; }
+        CheckRow {
+            checked <=> Wizard.use-password;
+            text: "Protect the file with a password (recommended: it contains Wi-Fi passwords and browser data)";
+            toggled(value) => { Wizard.set-flag("use-password", value); }
+        }
+        if Wizard.use-password: HorizontalLayout {
+            padding-left: 30px;
+            padding-top: 4px;
+            alignment: start;
+            VerticalLayout {
+                width: 460px;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        Caption { text: "Password"; }
+                        LineEdit {
+                            text <=> Wizard.password;
+                            input-type: password;
+                            accessible-label: "Password";
+                            edited(text) => { Wizard.set-text("password", text); }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        Caption { text: "Type it again"; }
+                        LineEdit {
+                            text <=> Wizard.confirm;
+                            input-type: password;
+                            accessible-label: "Confirm password";
+                            edited(text) => { Wizard.set-text("confirm", text); }
+                        }
+                    }
+                }
+                if Wizard.password-hint != "": Text {
+                    text: Wizard.password-hint;
+                    font-size: 12px;
+                    color: Theme.caution;
+                }
+            }
+        }
+        Gap { size: 10px; }
+        CheckRow {
+            checked <=> Wizard.use-shadow;
+            enabled: Wizard.can-shadow;
+            text: "Copy files that are open in other programs, using a shadow copy (needs administrator)";
+            toggled(value) => { Wizard.set-flag("use-shadow", value); }
+        }
+        Gap { size: 14px; }
+        for issue in Wizard.issues: MessageBar {
+            kind: issue.blocking ? 2 : 1;
+            text: issue.text;
+        }
+    }
+}
+
+// ───────────────────────────── New PC ─────────────────────────────
+
+export component WaitPage inherits VerticalLayout {
+    alignment: start;
+    Column {
+        gap: 18px;
+        if !Wizard.connected: Card {
+            VerticalLayout {
+                padding-left: 28px;
+                padding-right: 28px;
+                padding-top: 24px;
+                padding-bottom: 24px;
+                spacing: 4px;
+                Caption {
+                    text: "PAIRING CODE";
+                    font-weight: 600;
+                }
+                Text {
+                    text: Wizard.pairing-code;
+                    font-family: "Consolas";
+                    font-size: 44px;
+                    font-weight: 600;
+                    color: Theme.accent-text;
+                    accessible-label: "Pairing code " + Wizard.pairing-code;
+                }
+                Gap { size: 14px; }
+                Strong { text: "On your old PC:"; }
+                Body { text: "1.  Open Ferry and choose \"This is my old PC\", then \"Over the network\"."; }
+                Body { text: "2.  Pick " + Wizard.computer-name + " from the list, or type " + Wizard.address-text + "."; }
+                Body { text: "3.  Type the code above."; }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 4px;
+            spacing: 14px;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                ProgressIndicator {
+                    width: 80px;
+                    indeterminate: true;
+                }
+            }
+            Muted {
+                text: Wizard.status;
+                max-width: 600px;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component OpenFilePage inherits VerticalLayout {
+    alignment: start;
+    Column {
+        max: 720px;
+        gap: 6px;
+        Strong { text: "Migration file"; }
+        HorizontalLayout {
+            spacing: 8px;
+            LineEdit {
+                text <=> Wizard.open-path;
+                horizontal-stretch: 1;
+                accessible-label: "Migration file";
+                edited(text) => { Wizard.set-text("open-path", text); }
+            }
+            Button {
+                text: "Browse…";
+                min-width: 96px;
+                clicked => { Wizard.browse(); }
+            }
+        }
+        if Wizard.file-info != "": Caption { text: Wizard.file-info; }
+        if Wizard.needs-password: VerticalLayout {
+            padding-top: 14px;
+            spacing: 6px;
+            Strong { text: "Password"; }
+            HorizontalLayout {
+                alignment: start;
+                LineEdit {
+                    width: 320px;
+                    text <=> Wizard.password;
+                    input-type: password;
+                    accessible-label: "Password";
+                    edited(text) => { Wizard.set-text("open-password", text); }
+                    accepted => { Wizard.next(); }
+                }
+            }
+        }
+    }
+}
+
+export component RestoreOptionsPage inherits ScrollView {
+    Column {
+        if Wizard.users.length > 0: VerticalLayout {
+            spacing: 8px;
+            SectionTitle { text: "Who gets what"; }
+            for user[i] in Wizard.users: Card {
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Strong { text: user.source-text; }
+                        Caption { text: user.count-text; }
+                    }
+                    Icon { text: "\u{E72A}"; }
+                    VerticalLayout {
+                        alignment: center;
+                        ComboBox {
+                            min-width: 300px;
+                            model: user.options;
+                            current-index: user.selected;
+                            selected => { Wizard.user-picked(i, self.current-index); }
+                        }
+                    }
+                }
+            }
+            Caption { text: "Someone missing? Sign in on this PC as them once, then start Ferry again."; }
+            Gap { size: 14px; }
+        }
+
+        SectionTitle { text: "When a file is already on this PC"; }
+        Gap { size: 8px; }
+        VerticalLayout {
+            spacing: 10px;
+            for choice[i] in Wizard.conflicts: RadioRow {
+                title: choice.title;
+                description: choice.description;
+                selected: i == Wizard.conflict-index;
+                picked => { Wizard.conflict-picked(i); }
+            }
+        }
+        Gap { size: 22px; }
+
+        if Wizard.folders.length > 0: VerticalLayout {
+            spacing: 8px;
+            SectionTitle { text: "Folders from outside the user profiles"; }
+            for folder[i] in Wizard.folders: HorizontalLayout {
+                spacing: 12px;
+                Body {
+                    width: 260px;
+                    text: folder.source;
+                    wrap: no-wrap;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                Icon { text: "\u{E72A}"; }
+                LineEdit {
+                    horizontal-stretch: 1;
+                    text: folder.target;
+                    accessible-label: "Restore " + folder.source + " to";
+                    edited(text) => { Wizard.folder-edited(i, text); }
+                }
+            }
+            Gap { size: 14px; }
+        }
+
+        SectionTitle { text: "Safety"; }
+        Gap { size: 8px; }
+        VerticalLayout {
+            spacing: 10px;
+            CheckRow {
+                checked <=> Wizard.restore-point;
+                enabled: Wizard.is-admin;
+                text: "Create a System Restore point first (on top of Ferry's own undo)";
+                toggled(value) => { Wizard.set-flag("restore-point", value); }
+            }
+            CheckRow {
+                checked <=> Wizard.close-apps;
+                text: "Close browsers, Outlook and Office if they're open when their data is moved";
+                toggled(value) => { Wizard.set-flag("close-apps", value); }
+            }
+            CheckRow {
+                checked <=> Wizard.dry-run;
+                text: "Dry run: go through everything and report what would happen, without changing anything";
+                toggled(value) => { Wizard.set-flag("dry-run", value); }
+            }
+        }
+        Gap { size: 8px; }
+    }
+}
+
+export component SummaryPage inherits ScrollView {
+    Column {
+        Card {
+            VerticalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 14px;
+                padding-bottom: 14px;
+                for line in Wizard.summary-lines: HorizontalLayout {
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    Body {
+                        text: line.name;
+                        horizontal-stretch: 1;
+                    }
+                    Muted {
+                        width: 110px;
+                        text: line.count;
+                        horizontal-alignment: right;
+                    }
+                    Muted {
+                        width: 100px;
+                        text: line.size;
+                        horizontal-alignment: right;
+                    }
+                }
+                VerticalLayout {
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.divider;
+                    }
+                }
+                HorizontalLayout {
+                    Strong {
+                        text: "Total";
+                        horizontal-stretch: 1;
+                    }
+                    Strong {
+                        text: Wizard.summary-total;
+                        horizontal-alignment: right;
+                    }
+                }
+            }
+        }
+
+        if Wizard.mappings.length > 0: VerticalLayout {
+            padding-top: 22px;
+            spacing: 4px;
+            SectionTitle { text: "People"; }
+            Gap { size: 4px; }
+            for mapping in Wizard.mappings: Body { text: mapping; }
+        }
+
+        Gap { size: 18px; }
+        VerticalLayout {
+            spacing: 8px;
+            if Wizard.apps-text != "": MessageBar {
+                icon: "\u{E896}";
+                text: Wizard.apps-text;
+            }
+            for issue in Wizard.issues: MessageBar {
+                kind: issue.blocking ? 2 : 1;
+                text: issue.text;
+            }
+            if Wizard.has-running-apps: HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: "Close those programs for me";
+                    clicked => { Wizard.close-running-apps(); }
+                }
+            }
+        }
+    }
+}
+
+// ──────────────────────────── Choosing ────────────────────────────
+
+// The handling picker for one tree row. A ListView reuses rows, so the box follows the row it shows.
+component ModeBox inherits HorizontalLayout {
+    in property <TreeRow> item;
+    changed item => {
+        combo.current-index = item.mode-index;
+    }
+    combo := ComboBox {
+        model: item.modes;
+        current-index: item.mode-index;
+        accessible-label: "How to move " + item.name;
+        selected => { Wizard.tree-mode(item.node, self.current-index); }
+    }
+}
+
+component TreeRowView inherits Rectangle {
+    in property <TreeRow> item;
+    height: item.description != "" || item.warning != "" ? 48px : 36px;
+    border-radius: 4px;
+    background: touch.has-hover ? Theme.subtle-hover : transparent;
+    accessible-role: list-item;
+    accessible-label: item.name;
+    accessible-description: item.description;
+    touch := TouchArea {
+        clicked => {
+            if (item.expandable) {
+                Wizard.tree-expand(item.node);
+            } else {
+                Wizard.tree-check(item.node);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 4px + item.depth * 24px;
+        padding-right: 8px;
+        spacing: 6px;
+        Rectangle {
+            width: 20px;
+            if item.expandable: Icon {
+                text: item.expanded ? "\u{E70D}" : "\u{E76C}";
+                font-size: 10px;
+                color: Theme.text-secondary;
+            }
+            if item.expandable: TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Wizard.tree-expand(item.node); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Check {
+                state: item.check;
+                label: item.name;
+                toggled => { Wizard.tree-check(item.node); }
+            }
+        }
+        if item.icon != "": Icon {
+            text: item.icon;
+            width: 24px;
+            color: Theme.accent-text;
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 120px;
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: item.name;
+                    color: Theme.text;
+                    font-weight: item.header ? 600 : 400;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                if item.header: Text {
+                    text: item.count-text;
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if !item.header && item.warning != "": Icon {
+                    text: "\u{E7BA}";
+                    font-size: 13px;
+                    color: Theme.caution;
+                }
+                if !item.header: Rectangle { horizontal-stretch: 1; }
+            }
+            if item.warning != "": Text {
+                text: item.warning;
+                font-size: 12px;
+                color: Theme.caution;
+                overflow: elide;
+            }
+            if item.warning == "" && item.description != "": Text {
+                text: item.description;
+                font-size: 12px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        if !item.header: VerticalLayout {
+            width: 236px;
+            alignment: center;
+            if item.modes.length > 1: ModeBox { item: item; }
+            if item.modes.length <= 1: Text {
+                text: item.mode-text;
+                font-size: 12px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        Text {
+            width: 80px;
+            text: item.size-text;
+            font-size: 12px;
+            color: Theme.text-secondary;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component SelectPage inherits VerticalLayout {
+    spacing: 10px;
+    for warning in Wizard.warnings: MessageBar {
+        kind: 1;
+        text: warning;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            width: 260px;
+            text <=> Wizard.filter;
+            placeholder-text: "Search";
+            accessible-label: "Search";
+            edited(text) => { Wizard.set-text("filter", text); }
+        }
+        Button {
+            text: "Usual choices";
+            clicked => { Wizard.preset("defaults"); }
+        }
+        Button {
+            text: "All";
+            clicked => { Wizard.preset("all"); }
+        }
+        Button {
+            text: "None";
+            clicked => { Wizard.preset("none"); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if Wizard.can-add-folders: Button {
+            text: "Add a folder…";
+            enabled: !Wizard.busy;
+            clicked => { Wizard.add-folder(); }
+        }
+        Button {
+            text: "Save choices…";
+            clicked => { Wizard.save-plan(); }
+        }
+    }
+    Card {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding: 6px;
+            ListView {
+                for row in Wizard.tree: TreeRowView { item: row; }
+            }
+        }
+    }
+    Text {
+        text: Wizard.select-summary;
+        font-weight: 600;
+        color: Theme.text;
+        horizontal-alignment: right;
+    }
+}
+
+// ──────────────────────── Progress and results ────────────────────────
+
+export component ProgressPage inherits VerticalLayout {
+    alignment: start;
+    Column {
+        max: 640px;
+        Card {
+            VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 20px;
+                padding-bottom: 20px;
+                Strong {
+                    text: Wizard.phase;
+                    font-size: 16px;
+                }
+                Gap { size: 14px; }
+                ProgressIndicator {
+                    progress: Wizard.progress;
+                    indeterminate: Wizard.indeterminate;
+                }
+                Gap { size: 10px; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Caption {
+                        text: Wizard.bytes-text;
+                        horizontal-stretch: 1;
+                    }
+                    Caption {
+                        text: Wizard.speed-text;
+                        horizontal-alignment: right;
+                    }
+                }
+                Gap { size: 16px; }
+                Body {
+                    text: Wizard.current-item;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+                Caption {
+                    text: Wizard.current-detail;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+                Gap { size: 16px; }
+                Caption { text: Wizard.elapsed-text; }
+            }
+        }
+    }
+}
+
+export component DonePage inherits ScrollView {
+    property <bool> programs-open;
+    Column {
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Button {
+                text: "Open the report";
+                primary: true;
+                enabled: Wizard.has-report;
+                clicked => { Wizard.choose("report"); }
+            }
+            if Wizard.has-remote-report: Button {
+                text: "Open the new PC's report";
+                clicked => { Wizard.choose("remote-report"); }
+            }
+            if Wizard.has-file: Button {
+                text: "Show the file";
+                clicked => { Wizard.choose("show-file"); }
+            }
+            if Wizard.can-undo: Button {
+                text: "Undo this migration";
+                clicked => { Wizard.choose("undo-this"); }
+            }
+            Button {
+                text: "Finish";
+                clicked => { Wizard.choose("finish"); }
+            }
+        }
+        Gap { size: 18px; }
+
+        if Wizard.manual-steps.length > 0: VerticalLayout {
+            spacing: 8px;
+            padding-bottom: 18px;
+            SectionTitle { text: "Still to do"; }
+            Card {
+                VerticalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 8px;
+                    for step in Wizard.manual-steps: CheckRow { text: step; }
+                }
+            }
+        }
+
+        if Wizard.programs-not-moved.length > 0: VerticalLayout {
+            spacing: 8px;
+            padding-bottom: 18px;
+            Rectangle {
+                background: header.has-hover ? Theme.card-hover : Theme.card;
+                border-color: Theme.stroke;
+                border-width: 1px;
+                border-radius: 6px;
+                accessible-role: button;
+                accessible-label: Wizard.programs-title;
+                accessible-action-default => { root.programs-open = !root.programs-open; }
+                header := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.programs-open = !root.programs-open; }
+                }
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    Strong {
+                        text: Wizard.programs-title;
+                        horizontal-stretch: 1;
+                    }
+                    Icon {
+                        text: root.programs-open ? "\u{E70E}" : "\u{E70D}";
+                        font-size: 12px;
+                    }
+                }
+            }
+            if root.programs-open: VerticalLayout {
+                padding-left: 4px;
+                spacing: 2px;
+                Caption { text: "These were on the old PC but weren't selected or couldn't be reinstalled. Install the ones you still use."; }
+                Gap { size: 6px; }
+                for program in Wizard.programs-not-moved: Caption {
+                    text: program;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+            }
+        }
+
+        if Wizard.problems.length > 0: VerticalLayout {
+            spacing: 8px;
+            padding-bottom: 18px;
+            SectionTitle { text: "Couldn't be moved"; }
+            for problem in Wizard.problems: Bar {
+                kind: 2;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Strong {
+                        text: problem.name;
+                        wrap: no-wrap;
+                    }
+                    Caption {
+                        text: problem.group;
+                        vertical-alignment: center;
+                    }
+                }
+                Body { text: problem.message; }
+            }
+        }
+
+        if Wizard.notes.length > 0: VerticalLayout {
+            spacing: 6px;
+            SectionTitle { text: "Good to know"; }
+            Gap { size: 2px; }
+            for note in Wizard.notes: HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: start;
+                    padding-top: 2px;
+                    Icon {
+                        text: "\u{E946}";
+                        font-size: 14px;
+                    }
+                }
+                Body {
+                    text: note;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+        Gap { size: 8px; }
+    }
+}
+
+component UndoRowView inherits Rectangle {
+    in property <string> title;
+    in property <string> details;
+    in property <bool> selected;
+    callback clicked;
+    height: 54px;
+    border-radius: 6px;
+    background: root.selected ? Theme.subtle : touch.has-hover ? Theme.subtle-hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.title;
+    accessible-description: root.details;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if root.selected: Rectangle {
+        x: 0;
+        width: 3px;
+        height: parent.height - 18px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        alignment: center;
+        Strong {
+            text: root.title;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        Caption {
+            text: root.details;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+    }
+}
+
+export component UndoPage inherits VerticalLayout {
+    alignment: start;
+    Column {
+        gap: 12px;
+        if Wizard.undo-rows.length == 0: MessageBar {
+            icon: "\u{E946}";
+            text: "Nothing has been moved onto this PC with Ferry, so there's nothing to undo.";
+        }
+        if Wizard.undo-rows.length > 0: Card {
+            VerticalLayout {
+                padding: 6px;
+                ListView {
+                    height: min(380px, Wizard.undo-rows.length * 54px);
+                    for row[i] in Wizard.undo-rows: UndoRowView {
+                        title: row.title;
+                        details: row.details;
+                        selected: i == Wizard.undo-index;
+                        clicked => { Wizard.undo-picked(i); }
+                    }
+                }
+            }
+        }
+        if Wizard.undo-rows.length > 0: HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Delete undo data…";
+                enabled: Wizard.undo-index >= 0;
+                clicked => { Wizard.discard(); }
+            }
+        }
+    }
+}

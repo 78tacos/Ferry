@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["ferry-core", "ferry-cli"]
+members = ["ferry-core", "ferry-cli", "ferry-app"]
 
 [workspace.package]
 version = "2.0.0"
