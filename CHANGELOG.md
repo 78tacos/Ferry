@@ -1,15 +1,31 @@
 # Changelog
 
-## 2.0.0 (unreleased, `rust-rewrite` branch)
+## 2.0.0 (2026-12-08, preview)
 
-Ferry rewritten in Rust (`rust/`). Same features and wording as 1.0, and fully compatible with it: 1.0 and 2.0
-read each other's migration files (plain, password-protected and split), pair and move over the network in either
-direction, and undo each other's migrations.
+Ferry rewritten in Rust (`rust/`, on the `rust-rewrite` branch). Same features and wording as 1.0, and fully
+compatible with it: 1.0 and 2.0 read each other's migration files (plain, password-protected and split), pair and
+move over the network in either direction, and undo each other's migrations.
+
+**Download:** `Ferry-2.0.0-win-x64.zip`. Unzip it anywhere (or onto a USB stick) and run `Ferry.exe`. There's
+nothing to install. 64-bit Windows 10 or 11.
+
+### What's new
 
 * **Much smaller:** `Ferry.exe` is about 18 MB and `ferry-cli.exe` about 5 MB (62 MB and 38 MB in 1.0), with no
   runtime bundled.
 * **The app** is rebuilt with Slint, following the Windows light or dark theme.
 * **`ferry-cli`** has the same commands, options, plan files and exit codes as 1.0.
+* **Fixes:** after a dry run on the new PC, the old PC now says nothing was changed (1.0 said "All done"); the undo
+  questions keep the PC name's capitals; confirmation boxes now appear when buttons are pressed with a screen reader.
+
+### This is a preview
+
+1.0.0 stays the recommended version for now. 2.0.0 has been tested on Windows 11 without administrator rights:
+saving and opening migration files, network transfers, dry runs, undo and stopping part-way, and (with
+`ferry-cli`) against 1.0 in both directions. Not tested yet: running as administrator (machine settings, programs and other users), Windows 10,
+the dark theme, and a full restore (not a dry run) from the app.
+
+Known limitations are the same as 1.0's, listed below.
 
 ## 1.0.0 (2026-10-17)
 

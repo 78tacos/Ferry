@@ -156,7 +156,7 @@ tests/             xUnit tests: packaging, crypto, network pairing, restore/undo
 Adding a new kind of data means adding an `IMigrator` (scan → items, capture → package entries, restore entries →
 changes recorded in the journal) and listing it in `MigratorCatalog`.
 
-### Rust version (2.0, in progress)
+### Rust version (2.0, preview)
 
 `rust/` is a rewrite of Ferry in Rust, on the `rust-rewrite` branch. It stays compatible with 1.0: the same
 `.ferry` file format, network pairing and protocol, and undo data, so a 1.0 PC and a 2.0 PC can move to each other

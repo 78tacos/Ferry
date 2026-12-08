@@ -1,25 +1,38 @@
 # Makes a release of the committed code: builds and tests it with publish.ps1, zips the result, writes SHA-256
 # checksums, and tags the commit v<version>. Uploading the zip anywhere (GitHub, a file share) is a separate step.
 # To release a new version, raise <Version> in Directory.Build.props and add it to CHANGELOG.md first.
+# -Rust releases the Rust version instead (publish-rust.ps1; the version is in rust\Cargo.toml).
 param(
-    [switch]$NoTag
+    [switch]$NoTag,
+    [switch]$Rust
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-[xml]$props = Get-Content (Join-Path $root 'Directory.Build.props')
-$version = $props.Project.PropertyGroup.Version
+if ($Rust) {
+    $manifest = Get-Content (Join-Path $root 'rust\Cargo.toml') -Raw
+    if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'No version in rust\Cargo.toml.' }
+    $version = $Matches[1]
+    $versionFile = 'rust\Cargo.toml'
+    $publish = 'publish-rust.ps1'
+}
+else {
+    [xml]$props = Get-Content (Join-Path $root 'Directory.Build.props')
+    $version = $props.Project.PropertyGroup.Version
+    $versionFile = 'Directory.Build.props'
+    $publish = 'publish.ps1'
+}
 $tag = "v$version"
 
 Push-Location $root
 try {
     # A release has to be reproducible from its tag, so it's built only from committed code.
     if (git status --porcelain) { throw 'There are uncommitted changes. Commit them first: a release must match a commit.' }
-    if (git tag --list $tag) { throw "$tag already exists. Raise <Version> in Directory.Build.props for a new release." }
+    if (git tag --list $tag) { throw "$tag already exists. Raise the version in $versionFile for a new release." }
     if (-not (Select-String -Path CHANGELOG.md -Pattern "^## $([regex]::Escape($version))\b" -Quiet)) {
         throw "CHANGELOG.md has no '## $version' section yet."
     }
 
-    & (Join-Path $PSScriptRoot 'publish.ps1')
+    & (Join-Path $PSScriptRoot $publish)
 
     $folder = Join-Path $root "dist\Ferry-$version"
     $zip = Join-Path $root "dist\Ferry-$version-win-x64.zip"

@@ -7,3 +7,5 @@ TestResults/
 *.ferry
 *.ferry.0*
 target/
+.claude/worktrees/
+.claude/settings.local.json
