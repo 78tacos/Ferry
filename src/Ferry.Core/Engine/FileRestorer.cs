@@ -128,6 +128,7 @@ public sealed class FileRestorer(RestoreContext context)
             }
             finally
             {
+                entry.ReleaseUnusedReplay();
                 ReleasePath(reservation);
             }
         }
@@ -203,7 +204,7 @@ public sealed class FileRestorer(RestoreContext context)
         var target = initialTarget;
         var results = context.Results;
         string? temp = null;
-        var journaledNewFile = false;
+        string? journaledPath = null;
         PathReservation? alternateReservation = null;
         try
         {
@@ -250,17 +251,15 @@ public sealed class FileRestorer(RestoreContext context)
             }
 
             EnsureDirectory(Path.GetDirectoryName(target)!);
-            // A file that replaces another is written aside first so the original stays intact until the new one is
-            // complete. A new file goes straight to its name and is journaled first, so undo removes a partial file
-            // if Ferry dies mid-write. A write that fails cleanly deletes that partial and appends a compensating
-            // record below, so undo does not later remove some other file at the same path.
+            // A file that replaces another is written aside to a unique temp file first so the original stays
+            // intact until the new one is complete. Both new files and replacement temp files are journaled
+            // before creation so undo removes any partial file left behind if Ferry crashes mid-write.
+            // Once a replacement temp file is moved into place (or a failed write deletes its partial), a
+            // compensating record suppresses that create in undo.
             var replacing = outcome == FileOutcome.Replaced;
-            if (!replacing)
-            {
-                context.Journal.FileCreated(target);
-                journaledNewFile = true;
-            }
             temp = replacing ? ReplacementTempPath(target) : target;
+            context.Journal.FileCreated(temp);
+            journaledPath = temp;
             var isShortcut = remap is { IsEmpty: false } && target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase);
             long written;
             await using (var output = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, FileOptions.Asynchronous))
@@ -319,6 +318,8 @@ public sealed class FileRestorer(RestoreContext context)
                 // Renaming works on read-only files, so the original keeps its attributes in undo storage.
                 context.Journal.BackupFile(target);
                 File.Move(temp, target, overwrite: true);
+                TryRecordAbandonedCreate(temp);
+                journaledPath = null;
             }
             temp = null;
 
@@ -353,11 +354,11 @@ public sealed class FileRestorer(RestoreContext context)
             // Cancelled, damaged package, or a failed write: never leave a half-written file behind.
             // Once that partial is gone, compensate the journal. Recording the create only after a
             // successful write would leave a crash mid-write with nothing for undo to remove.
-            var createWasNotKept = journaledNewFile && temp is not null;
+            var createWasNotKept = journaledPath is not null && temp is not null;
             if (temp is not null)
                 TryDelete(temp);
-            if (createWasNotKept && !File.Exists(target))
-                TryRecordAbandonedCreate(target);
+            if (createWasNotKept && !File.Exists(journaledPath!))
+                TryRecordAbandonedCreate(journaledPath!);
             // A hash compare may have kept a copy of the entry. Drop it when the write never took it.
             entry?.ReleaseUnusedReplay();
             if (alternateReservation is { } alt)

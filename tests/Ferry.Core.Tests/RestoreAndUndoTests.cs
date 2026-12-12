@@ -448,4 +448,182 @@ public sealed class RestoreAndUndoTests : IDisposable
         Assert.StartsWith("foreground-", await File.ReadAllTextAsync(target));
         Assert.Empty(Directory.EnumerateFiles(folder, "*.ferrytmp"));
     }
+
+    private async Task<(PackageReader Reader, PackageEntry Entry)> EntryWithBytes(byte[] bytes, long declaredLength, DateTime modified)
+    {
+        var ms = new MemoryStream();
+        await using (var writer = await PackageWriter.CreateAsync(ms, new PackageHeader(), null, default))
+        {
+            await writer.WriteFileAsync("test/file.bin", "test:1", new MemoryStream(bytes), new FileMeta(FileAttributes.Normal, modified, modified, declaredLength));
+            await writer.CompleteAsync();
+        }
+        ms.Position = 0;
+        var reader = await PackageReader.OpenAsync(ms, null, ownsInput: true, default);
+        return (reader, (await reader.ReadNextAsync(default))!);
+    }
+
+    private sealed class HookJournal(IChangeJournal inner) : IChangeJournal
+    {
+        public Action<string>? OnFileCreated { get; set; }
+        public Action<string>? OnFileCreateAbandoned { get; set; }
+        public Action<string>? OnBackupFile { get; set; }
+        public bool SuppressAbandoned { get; set; }
+
+        public void FileCreated(string path)
+        {
+            OnFileCreated?.Invoke(path);
+            inner.FileCreated(path);
+        }
+
+        public void FileCreateAbandoned(string path)
+        {
+            OnFileCreateAbandoned?.Invoke(path);
+            if (!SuppressAbandoned)
+                inner.FileCreateAbandoned(path);
+        }
+
+        public void BackupFile(string path)
+        {
+            OnBackupFile?.Invoke(path);
+            inner.BackupFile(path);
+        }
+
+        public void DirectoryCreated(string path) => inner.DirectoryCreated(path);
+        public void BackupDirectory(string path) => inner.BackupDirectory(path);
+        public void RegistryKeyCreated(RegLocation location) => inner.RegistryKeyCreated(location);
+        public void RegistryValueChanged(RegLocation location, string name, RegistryValueKind? previousKind, object? previousValue) =>
+            inner.RegistryValueChanged(location, name, previousKind, previousValue);
+        public void CommandRun(string description, string undoFileName, string undoArguments) =>
+            inner.CommandRun(description, undoFileName, undoArguments);
+    }
+
+    [Fact]
+    public async Task CancelledSpilledRestoreCleansUpReplayTempFile()
+    {
+        var target = Path.Combine(folder, "spilled-cancel.bin");
+        var inventory = new Inventory { Machine = new MachineInfo { ComputerName = "OLDPC" } };
+        var item = new InventoryItem { Id = "test:1", MigratorId = "test", Name = "Test item" };
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hook = new HookJournal(NullJournal.Instance)
+        {
+            OnFileCreated = path =>
+            {
+                if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase))
+                {
+                    firstEntered.TrySetResult();
+                    releaseFirst.Task.GetAwaiter().GetResult();
+                }
+            }
+        };
+        var results = new ResultSet();
+        var context = new RestoreContext(inventory, new Selection(), new RestoreOptions { Conflicts = ConflictPolicy.Overwrite },
+            new MachineInfo(), [], hives, hook, results, (_, _) => { });
+
+        var beforeReplays = Directory.EnumerateFiles(AppPaths.Temp, "replay-*").ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // First write runs in the background and holds the path reservation for target.
+        await context.Files.RestoreAsync(await Entry("first", OldTime), item, target, default, background: true);
+        await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Second entry claims a small header length so RestoreAsync tries TryReadInMemoryAsync,
+        // which spills because the actual payload exceeds BackgroundLimit.
+        var bigPayload = new byte[FileRestorer.BackgroundLimit + 4096];
+        bigPayload[0] = 0x5A;
+        bigPayload[^1] = 0xA5;
+        var (reader, spilledEntry) = await EntryWithBytes(bigPayload, declaredLength: 64, NewTime);
+        readers.Add(reader);
+
+        using var cts = new CancellationTokenSource();
+        var secondTask = context.Files.RestoreAsync(spilledEntry, item, target, cts.Token, background: true);
+
+        // Wait until TryReadInMemoryAsync has finished spilling and RestoreAsync is parked on the path queue.
+        string? spilledFile = null;
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            spilledFile = Directory.EnumerateFiles(AppPaths.Temp, "replay-*")
+                .FirstOrDefault(p => !beforeReplays.Contains(p));
+            if (spilledFile is not null)
+                break;
+            await Task.Delay(20);
+        }
+        Assert.NotNull(spilledFile);
+
+        // Cancel before WriteAsync runs, then release the first write so the path wait completes.
+        cts.Cancel();
+        releaseFirst.TrySetResult();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => secondTask);
+        await context.Files.DrainAsync();
+
+        Assert.False(File.Exists(spilledFile), "Spilled replay temp file should be deleted when RestoreAsync cancels before WriteAsync.");
+    }
+
+    [Fact]
+    public async Task DisposingPackageReaderCleansUpUnusedSpilledReplayFile()
+    {
+        var payload = new byte[1024];
+        var (reader, entry) = await EntryWithBytes(payload, declaredLength: 16, OldTime);
+        var beforeReplays = Directory.EnumerateFiles(AppPaths.Temp, "replay-*").ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var inMemory = await entry.TryReadInMemoryAsync(16, default);
+        Assert.Null(inMemory);
+
+        var spilledFile = Directory.EnumerateFiles(AppPaths.Temp, "replay-*")
+            .Single(p => !beforeReplays.Contains(p));
+        Assert.True(File.Exists(spilledFile));
+
+        await reader.DisposeAsync();
+        Assert.False(File.Exists(spilledFile));
+    }
+
+    [Fact]
+    public async Task CrashBeforeReplacementMoveLeavesJournaledTempFileThatUndoRemoves()
+    {
+        var existing = Existing("crash-replace.ini", "original", OldTime);
+        var inventory = new Inventory { Machine = new MachineInfo { ComputerName = "OLDPC" } };
+        var item = new InventoryItem { Id = "test:1", MigratorId = "test", Name = "Test item" };
+        var journal = RollbackJournal.Create("OLDPC", ["tester"]);
+        string? tempPath = null;
+        byte[]? tempBytes = null;
+        var hook = new HookJournal(journal)
+        {
+            // Simulate a hard crash after writing the replacement temp file: no compensating abandon is written.
+            SuppressAbandoned = true,
+            OnFileCreated = path =>
+            {
+                if (path.EndsWith(".ferrytmp", StringComparison.OrdinalIgnoreCase))
+                    tempPath = path;
+            },
+            OnBackupFile = _ =>
+            {
+                Assert.NotNull(tempPath);
+                Assert.True(File.Exists(tempPath));
+                tempBytes = File.ReadAllBytes(tempPath!);
+                throw new IOException("Simulated crash before File.Move");
+            }
+        };
+        var results = new ResultSet();
+        var context = new RestoreContext(inventory, new Selection(), new RestoreOptions { Conflicts = ConflictPolicy.Overwrite },
+            new MachineInfo(), [], hives, hook, results, (_, _) => { });
+
+        var outcome = await context.Files.RestoreAsync(await Entry("migrated-replacement", NewTime), item, existing, default);
+        Assert.Equal(FileOutcome.Failed, outcome);
+        Assert.NotNull(tempPath);
+        Assert.NotNull(tempBytes);
+
+        // Recreate the partial temp file to match a process crash where finally never ran.
+        await File.WriteAllBytesAsync(tempPath!, tempBytes!);
+        Assert.True(File.Exists(tempPath));
+        Assert.Equal("original", await File.ReadAllTextAsync(existing));
+
+        journal.Dispose();
+        var report = await UndoEngine.UndoAsync(journal.Id, null, default, platformServices: false);
+
+        Assert.False(report.HasFailures);
+        Assert.False(File.Exists(tempPath), "Undo should remove the journaled replacement .ferrytmp file left by a crash.");
+        Assert.Empty(Directory.EnumerateFiles(folder, "*.ferrytmp"));
+        Assert.Equal("original", await File.ReadAllTextAsync(existing));
+    }
 }

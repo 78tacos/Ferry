@@ -213,6 +213,8 @@ public sealed class PackageReader : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        current?.ReleaseUnusedReplay();
+        pending?.ReleaseUnusedReplay();
         await body.DisposeAsync().ConfigureAwait(false);
         if (ownsInput)
             await input.DisposeAsync().ConfigureAwait(false);
