@@ -134,6 +134,46 @@ public class CommandArgumentTests
         Assert.Equal<string>(argv, ParseWindowsArguments(command));
     }
 
+    [Theory]
+    [InlineData("Microsoft.VisualStudioCode", "winget", true)]
+    [InlineData("7zip.7zip", null, true)]
+    [InlineData("Foo\" --override \"evil", "winget", false)]
+    [InlineData("Foo", "winget --override evil", false)]
+    [InlineData("--override", "winget", false)]
+    [InlineData("Foo", "-s", false)]
+    [InlineData("Foo\nbar", "winget", false)]
+    [InlineData("Foo", "winget\r\n--evil", false)]
+    [InlineData("", "winget", false)]
+    public void WingetInstallArgumentsRejectUnsafeIdsAndSources(string id, string? source, bool valid)
+    {
+        if (valid)
+        {
+            var args = Winget.BuildInstallArguments(id, source, machineScope: true);
+            Assert.Contains("--id", args);
+            Assert.Contains(id, args);
+            Assert.Equal<string>(args, ParseWindowsArguments(ProcessRunner.FormatArguments(args)));
+            var uninstall = Winget.UninstallArguments(id);
+            Assert.Equal<string>(
+                ["uninstall", "--id", id, "--exact", "--silent", "--accept-source-agreements", "--disable-interactivity"],
+                ParseWindowsArguments(uninstall));
+        }
+        else
+        {
+            Assert.False(Winget.IsSafeToken(id) && (string.IsNullOrEmpty(source) || Winget.IsSafeToken(source)));
+        }
+    }
+
+    [Fact]
+    public void WingetFindByNameArgumentsKeepTrailingBackslashAndQuotesAsSingleToken()
+    {
+        var name = "Weird\\ \"App\" --override evil";
+        var args = Winget.BuildSearchArguments(name);
+        Assert.Equal<string>(
+            ["search", "--name", name, "--exact", "--source", "winget", "--accept-source-agreements", "--disable-interactivity"],
+            args);
+        Assert.Equal<string>(args, ParseWindowsArguments(ProcessRunner.FormatArguments(args)));
+    }
+
     /// <summary>CommandLineToArgvW rules, including the post-2008 "" inside quotes, so the undo line can be checked on Linux.</summary>
     private static string[] ParseWindowsArguments(string commandLine)
     {

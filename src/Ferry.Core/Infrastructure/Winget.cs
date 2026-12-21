@@ -15,7 +15,7 @@ public static class Winget
     public static string? ExecutablePath => PathLazy.Value;
     public static bool IsAvailable => ExecutablePath is not null;
 
-    private const string CommonArgs = "--accept-source-agreements --disable-interactivity";
+    private static readonly string[] CommonArgList = ["--accept-source-agreements", "--disable-interactivity"];
 
     private static string? Locate()
     {
@@ -53,12 +53,46 @@ public static class Winget
         return null;
     }
 
+    internal static bool IsSafeToken(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value[0] == '-')
+            return false;
+        foreach (var c in value)
+        {
+            if (char.IsWhiteSpace(c) || char.IsControl(c) || c == '"')
+                return false;
+        }
+        return true;
+    }
+
+    internal static string[] BuildInstallArguments(string id, string? source, bool machineScope)
+    {
+        var args = new List<string> { "install", "--id", id, "--exact" };
+        if (!string.IsNullOrEmpty(source))
+        {
+            args.Add("--source");
+            args.Add(source);
+        }
+        args.Add("--silent");
+        if (machineScope)
+        {
+            args.Add("--scope");
+            args.Add("machine");
+        }
+        args.Add("--accept-package-agreements");
+        args.AddRange(CommonArgList);
+        return [.. args];
+    }
+
+    internal static string[] BuildSearchArguments(string name) =>
+        ["search", "--name", name, "--exact", "--source", "winget", .. CommonArgList];
+
     /// <summary>Everything winget sees as installed, with ids for the ones it can reinstall.</summary>
     public static async Task<List<WingetPackage>> ListInstalledAsync(CancellationToken ct)
     {
         if (ExecutablePath is not { } exe)
             return [];
-        var result = await ProcessRunner.RunRawAsync(exe, $"list {CommonArgs}", ct, TimeSpan.FromMinutes(3), Encoding.UTF8).ConfigureAwait(false);
+        var result = await ProcessRunner.RunAsync(exe, ["list", .. CommonArgList], ct, TimeSpan.FromMinutes(3), Encoding.UTF8).ConfigureAwait(false);
         if (result.StdOut.Length == 0)
         {
             Log.Warn($"winget list returned nothing (exit {result.ExitCode}).");
@@ -76,7 +110,7 @@ public static class Winget
         var file = Path.Combine(AppPaths.Temp, $"winget-export-{Guid.NewGuid():N}.json");
         try
         {
-            await ProcessRunner.RunRawAsync(exe, $"export -o \"{file}\" --include-versions {CommonArgs}", ct, TimeSpan.FromMinutes(3), Encoding.UTF8)
+            await ProcessRunner.RunAsync(exe, ["export", "-o", file, "--include-versions", .. CommonArgList], ct, TimeSpan.FromMinutes(3), Encoding.UTF8)
                 .ConfigureAwait(false);
             if (!File.Exists(file))
                 return ids;
@@ -116,18 +150,21 @@ public static class Winget
     {
         if (ExecutablePath is not { } exe)
             return new WingetInstallResult(false, false, -1, "winget is not available on this PC.");
+        if (!IsSafeToken(id))
+            return new WingetInstallResult(false, false, -1, $"Refusing unsafe winget package id '{id}'.");
+        if (!string.IsNullOrEmpty(source) && !IsSafeToken(source))
+            return new WingetInstallResult(false, false, -1, $"Refusing unsafe winget source '{source}'.");
 
-        var sourceArg = string.IsNullOrEmpty(source) ? "" : $" --source {source}";
         // When elevated, prefer a machine-wide install so the app is there for every user; fall back to the
         // package's default scope for packages that only install per user.
-        var scopeArg = Elevation.IsAdministrator ? " --scope machine" : "";
-        var result = await ProcessRunner.RunRawAsync(exe,
-            $"install --id \"{id}\" --exact{sourceArg} --silent{scopeArg} --accept-package-agreements {CommonArgs}",
+        var preferMachine = Elevation.IsAdministrator;
+        var result = await ProcessRunner.RunAsync(exe,
+            BuildInstallArguments(id, source, preferMachine),
             ct, TimeSpan.FromMinutes(45), Encoding.UTF8).ConfigureAwait(false);
-        if (!result.Succeeded && !LooksAlreadyInstalled(result) && scopeArg.Length > 0)
+        if (!result.Succeeded && !LooksAlreadyInstalled(result) && preferMachine)
         {
-            result = await ProcessRunner.RunRawAsync(exe,
-                $"install --id \"{id}\" --exact{sourceArg} --silent --accept-package-agreements {CommonArgs}",
+            result = await ProcessRunner.RunAsync(exe,
+                BuildInstallArguments(id, source, machineScope: false),
                 ct, TimeSpan.FromMinutes(45), Encoding.UTF8).ConfigureAwait(false);
         }
         if (LooksAlreadyInstalled(result))
@@ -142,7 +179,9 @@ public static class Winget
     {
         if (ExecutablePath is not { } exe)
             return null;
-        var result = await ProcessRunner.RunRawAsync(exe, $"search --name \"{name.Replace("\"", "")}\" --exact --source winget {CommonArgs}",
+        if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(['\r', '\n', '\0']) >= 0)
+            return null;
+        var result = await ProcessRunner.RunAsync(exe, BuildSearchArguments(name),
             ct, TimeSpan.FromMinutes(2), Encoding.UTF8).ConfigureAwait(false);
         if (!result.Succeeded)
             return null;
@@ -150,7 +189,12 @@ public static class Winget
         return rows.Count == 1 ? rows[0] : null;
     }
 
-    public static string UninstallArguments(string id) => $"uninstall --id \"{id}\" --exact --silent {CommonArgs}";
+    public static string UninstallArguments(string id)
+    {
+        if (!IsSafeToken(id))
+            throw new ArgumentException($"Unsafe winget package id '{id}'.", nameof(id));
+        return ProcessRunner.FormatArguments(["uninstall", "--id", id, "--exact", "--silent", .. CommonArgList]);
+    }
 
     private static bool LooksAlreadyInstalled(ProcessResult result) =>
         result.CombinedOutput.Contains("already installed", StringComparison.OrdinalIgnoreCase) ||
