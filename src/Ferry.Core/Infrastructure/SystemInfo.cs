@@ -6,7 +6,7 @@ namespace Ferry.Core.Infrastructure;
 
 public static partial class SystemInfo
 {
-    public static string AppVersion => typeof(SystemInfo).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+    public static string AppVersion => typeof(SystemInfo).Assembly.GetName().Version?.ToString(3) ?? "1.0.1";
 
     public static MachineInfo Collect()
     {

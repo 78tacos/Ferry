@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.1 (2026-12-30)
+
+Security update. Use this instead of 1.0.0.
+
+**Download:** `Ferry-1.0.1-win-x64.zip`. Unzip it anywhere (or onto a USB stick) and run `Ferry.exe`. There's
+nothing to install, and no .NET runtime is needed. 64-bit Windows 10 or 11.
+
+### Fixes
+
+* Restore keeps files from a migration package inside the folder they belong to.
+* Wi-Fi, printer and service commands no longer take extra arguments from names in a migration.
+* Program reinstall talks to winget with separate arguments, and program ids are checked first.
+* A copied program can only register a Windows service whose executable is inside that program's restored folder.
+
 ## 1.0.0 (2026-10-17)
 
 First release.
