@@ -419,7 +419,20 @@ public sealed class ApplicationsMigrator : MigratorBase
             if (existing is not null)
                 return;
         }
-        var binPath = InstallRemap(context, app).Remap(service.ImagePath);
+        // services.json is package data. Remap first so a moved install folder still matches, then refuse a
+        // binary that is not inside that folder — including "..", quotes, arguments and %VAR% expansion.
+        if (app.InstallLocation is null)
+        {
+            context.Results.Warn(item, $"The service \"{service.DisplayName}\" was not created: the program folder is unknown.");
+            return;
+        }
+        var remapped = InstallRemap(context, app).Remap(service.ImagePath);
+        var installRoot = TargetInstallPath(context, app.InstallLocation);
+        if (!ServiceBinPath.TryContainedBinPath(remapped, installRoot, out var binPath))
+        {
+            context.Results.Warn(item, $"The service \"{service.DisplayName}\" was not created: its program is not inside the restored program folder.");
+            return;
+        }
         var start = service.Start switch { 2 => "auto", 4 => "disabled", _ => "demand" };
         var type = service.Type == 0x20 ? "share" : "own";
         // sc.exe reads discrete argv: "option=" and the value are separate arguments, with the space after '='.

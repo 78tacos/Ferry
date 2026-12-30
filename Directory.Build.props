@@ -9,7 +9,7 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
 
     <!-- Single source of truth for the version across the engine, app and CLI. -->
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Product>Ferry</Product>
     <Company>Ferry</Company>
     <Copyright>Copyright © 2026</Copyright>
