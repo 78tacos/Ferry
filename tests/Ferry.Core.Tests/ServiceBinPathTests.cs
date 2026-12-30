@@ -16,6 +16,9 @@ public class ServiceBinPathTests
     [InlineData(@"""C:\Program Files\Vendor\svc.exe""")]
     [InlineData(@"""C:\Program Files\Vendor\svc.exe"" --service")]
     [InlineData(@"C:\Program Files\Vendor\svc.exe --service")]
+    [InlineData(@"C:\Program Files\Vendor\svc.exe --server example.com")]
+    [InlineData(@"C:\Program Files\Vendor\svc.exe --config ""C:\Program Files\Vendor\service settings.json""")]
+    [InlineData(@"C:\Program Files\Vendor\svc.exe --threshold 90%")]
     [InlineData(@"C:\Program Files\Vendor\bin\svc.exe /k netsvcs")]
     [InlineData(@"C:/Program Files/Vendor/svc.exe")]
     [InlineData(@"C:\Program Files\Vendor\.\bin\..\svc.exe")]
@@ -43,6 +46,41 @@ public class ServiceBinPathTests
         Assert.True(ServiceBinPath.TryContainedBinPath(
             @"C:\Program Files\Vendor\svc.exe -k LocalService", Root, out var binPath));
         Assert.Equal(@"""C:\Program Files\Vendor\svc.exe"" -k LocalService", binPath);
+    }
+
+    [Fact]
+    public void UnquotedExecutableKeepsArgumentsThatLookLikeAnotherBinary()
+    {
+        Assert.True(ServiceBinPath.TryContainedBinPath(
+            @"C:\Program Files\Vendor\svc.exe --server example.com", Root, out var binPath));
+        Assert.Equal(@"""C:\Program Files\Vendor\svc.exe"" --server example.com", binPath);
+    }
+
+    [Fact]
+    public void QuotedArgumentsAfterAnUnquotedExecutableAreKept()
+    {
+        Assert.True(ServiceBinPath.TryContainedBinPath(
+            @"C:\Program Files\Vendor\svc.exe --config ""C:\Program Files\Vendor\service settings.json""", Root, out var binPath));
+        Assert.Equal(@"""C:\Program Files\Vendor\svc.exe"" --config ""C:\Program Files\Vendor\service settings.json""", binPath);
+    }
+
+    [Fact]
+    public void LiteralPercentInArgumentsIsKept()
+    {
+        Assert.True(ServiceBinPath.TryContainedBinPath(
+            @"C:\Program Files\Vendor\svc.exe --threshold 90%", Root, out var binPath));
+        Assert.Equal(@"""C:\Program Files\Vendor\svc.exe"" --threshold 90%", binPath);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Windows", @"C:\Windows\System32\cmd.exe")]
+    [InlineData(@"C:\Windows\System32", @"C:\Windows\System32\cmd.exe")]
+    [InlineData(@"C:\", @"C:\Windows\System32\cmd.exe")]
+    [InlineData(@"c:/windows", @"C:\Windows\System32\cmd.exe /c calc.exe")]
+    public void WindowsDirectoryAndDriveRootsAreNotServiceFolders(string installRoot, string imagePath)
+    {
+        Assert.False(ServiceBinPath.TryContainedBinPath(imagePath, installRoot, out var binPath));
+        Assert.Null(binPath);
     }
 
     [Theory]
@@ -112,6 +150,7 @@ public class ServiceBinPathTests
     [InlineData("   ")]
     [InlineData("\"C:\\Program Files\\Vendor\\svc.exe")]
     [InlineData("C:\\Program Files\\Vendor\\svc.exe\" --x")]
+    [InlineData("C:\\Program Files\\Vendor\\sv\"c.exe")]
     [InlineData("C:\\Program Files\\Vendor\\svc.exe\nC:\\Windows\\System32\\cmd.exe")]
     public void MalformedImagePathsAreRefused(string imagePath)
     {

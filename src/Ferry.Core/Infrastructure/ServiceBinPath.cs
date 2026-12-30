@@ -29,9 +29,15 @@ public static class ServiceBinPath
             return false;
         if (!TryNormalizeWindowsAbsolute(installRoot, out var rootFull))
             return false;
+        // A package chooses InstallLocation. The Windows directory and a drive root are not restored program folders.
+        if (IsUnsafeServiceRoot(rootFull))
+            return false;
         if (!TryExpandWindowsEnvironment(imagePath.Trim(), out var expanded))
             return false;
         if (!TrySplitImagePath(expanded, rootFull, out var executable, out var arguments))
+            return false;
+        // Undefined %VAR% in the executable could expand later to a path outside the folder. Arguments may keep '%'.
+        if (executable.Contains('%'))
             return false;
         if (!TryNormalizeWindowsAbsolute(executable, out var exeFull))
             return false;
@@ -55,8 +61,6 @@ public static class ServiceBinPath
             var next = ExpandOnce(current);
             if (next == current)
             {
-                if (current.Contains('%'))
-                    return false;
                 expanded = current;
                 return true;
             }
@@ -133,9 +137,6 @@ public static class ServiceBinPath
             return executable.Length > 0 && !executable.Contains('"');
         }
 
-        if (imagePath.Contains('"'))
-            return false;
-
         string? best = null;
         var bestEnd = -1;
         foreach (var ext in BinaryExtensions)
@@ -150,7 +151,10 @@ public static class ServiceBinPath
                 if (end == imagePath.Length || char.IsWhiteSpace(imagePath[end]))
                 {
                     var candidate = imagePath[..end];
-                    if (TryNormalizeWindowsAbsolute(candidate, out var full) && IsInsideFolder(rootFull, full) &&
+                    // The file name itself has no spaces; a space here means the match ran into the arguments
+                    // (for example "--server example.com"). Directory names may still contain spaces.
+                    if (LastSegmentHasNoWhitespace(candidate) &&
+                        TryNormalizeWindowsAbsolute(candidate, out var full) && IsInsideFolder(rootFull, full) &&
                         (best is null || candidate.Length > best.Length))
                     {
                         best = candidate;
@@ -207,6 +211,30 @@ public static class ServiceBinPath
 
         full = char.ToUpperInvariant(path[0]) + @":\" + string.Join('\\', parts);
         return true;
+    }
+
+    /// <summary>True when the last '\'-separated segment has no space or tab, so it can be a file name.</summary>
+    private static bool LastSegmentHasNoWhitespace(string path)
+    {
+        var slash = path.LastIndexOfAny(['\\', '/']);
+        var segment = slash < 0 ? path : path[(slash + 1)..];
+        return segment.Length > 0 && segment.IndexOfAny([' ', '\t']) < 0;
+    }
+
+    /// <summary>
+    /// Drive roots and the Windows directory are not folders a copied program is restored into.
+    /// A package that names them could otherwise register a system binary that was already on the PC.
+    /// </summary>
+    private static bool IsUnsafeServiceRoot(string rootFull)
+    {
+        rootFull = rootFull.TrimEnd('\\');
+        if (rootFull.Length <= 2)
+            return true;
+        if (rootFull.Length < 3 || rootFull[1] != ':')
+            return true;
+        var rest = rootFull[3..];
+        return rest.Equals("Windows", StringComparison.OrdinalIgnoreCase) ||
+               rest.StartsWith(@"Windows\", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>True when <paramref name="candidateFull"/> is a file or folder strictly inside <paramref name="rootFull"/>.</summary>
